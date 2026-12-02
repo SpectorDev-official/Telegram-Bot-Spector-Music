@@ -21,20 +21,19 @@ set -euo pipefail
 
 export LC_ALL="${LC_ALL:-C.UTF-8}" 2>/dev/null || true
 
-BOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VENV_DIR="$BOT_DIR/.venv"
-BIN_DIR="$BOT_DIR/.bin"
-ENV_FILE="$BOT_DIR/.env"
-START_SCRIPT="$BOT_DIR/start_bot.sh"
-LOG_FILE="$BOT_DIR/bot.log"
-MONGO_DIR="$BOT_DIR/.mongo"
-SESSIONS_DIR="$BOT_DIR/sessions"
-ASSETS_DIR="$BOT_DIR/assets"
-DOWNLOADS_DIR="$BOT_DIR/downloads"
+REPO_URL="https://github.com/SpectorDev-official/Telegram-Bot-Spector-Music.git"
 SERVICE_NAME="spector-musicbot"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-
-export PATH="$BIN_DIR:$HOME/.deno/bin:$PATH"
+BOT_DIR=""
+VENV_DIR=""
+BIN_DIR=""
+ENV_FILE=""
+START_SCRIPT=""
+LOG_FILE=""
+MONGO_DIR=""
+SESSIONS_DIR=""
+ASSETS_DIR=""
+DOWNLOADS_DIR=""
 
 if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
     C_RESET=$'\033[0m'
@@ -1421,13 +1420,16 @@ PY
 
 print_completion_footer() {
     if has_rich_venv; then
-        "$VENV_DIR/bin/python" - <<'PY'
+        "$VENV_DIR/bin/python" - "$BOT_DIR" <<'PY'
+import sys
 from rich import box
 from rich.console import Console
 from rich.panel import Panel
 
+bot_dir = sys.argv[1]
 Console().print(
     Panel(
+        f"[bold white]Folder:[/] [green]{bot_dir}[/]\n\n"
         "[bold cyan]./install.sh[/]             Open Control Center\n"
         "[bold cyan]./install.sh status[/]      System & Service Status\n"
         "[bold cyan]./install.sh logs[/]        Recent Bot Logs\n"
@@ -1446,6 +1448,7 @@ PY
     fi
     printf '\n'
     box_top "${C_GREEN}" "Management Commands"
+    box_row "${C_GREEN}" "Folder: $BOT_DIR" "Folder: $BOT_DIR"
     box_row "${C_GREEN}" "./install.sh status      | ./install.sh logs" "./install.sh status      | ./install.sh logs"
     box_row "${C_GREEN}" "./install.sh restart     | ./install.sh stop" "./install.sh restart     | ./install.sh stop"
     box_row "${C_GREEN}" "./install.sh reconfigure | ./install.sh systemd" "./install.sh reconfigure | ./install.sh systemd"
@@ -1575,42 +1578,116 @@ PY
     done
 }
 
-case "${1:-}" in
-    "")
-        if [ -x "$VENV_DIR/bin/python" ] && { [ -f "$ENV_FILE" ] || [ -f "$START_SCRIPT" ]; }; then
-            interactive_menu
-        else
-            full_install
+init_bot_paths() {
+    local script_src="${BASH_SOURCE[0]:-}"
+    local script_dir=""
+    if [ -n "$script_src" ] && [ -f "$script_src" ]; then
+        case "$script_src" in
+            /dev/fd/*|/proc/self/fd/*) script_dir="" ;;
+            *) script_dir="$(cd "$(dirname "$script_src")" && pwd)" ;;
+        esac
+    fi
+
+    if [ -n "$script_dir" ] && [ -f "$script_dir/main.py" ] && [ -f "$script_dir/requirements.txt" ] && [ -d "$script_dir/bot" ]; then
+        BOT_DIR="$script_dir"
+    else
+        local target_dir="${SPECTOR_INSTALL_DIR:-}"
+        if [ -z "$target_dir" ]; then
+            if [ -f "$PWD/main.py" ] && [ -f "$PWD/requirements.txt" ] && [ -d "$PWD/bot" ]; then
+                target_dir="$PWD"
+            elif [ -w "$PWD" ] && [ "$PWD" != "/" ] && [ "$PWD" != "/tmp" ]; then
+                target_dir="$PWD/Telegram-Bot-Spector-Music"
+            else
+                target_dir="$HOME/Telegram-Bot-Spector-Music"
+            fi
         fi
-        ;;
-    install)
-        full_install
-        ;;
-    reconfigure|config)
-        reconfigure_only
-        ;;
-    start|restart)
-        restart_bot
-        ;;
-    stop)
-        stop_bot
-        ;;
-    systemd)
-        manage_systemd_menu
-        ;;
-    status)
-        print_banner
-        print_sys_info
-        ;;
-    logs)
-        show_logs
-        ;;
-    --help|-h|help)
-        printf 'Usage: %s [install|reconfigure|start|restart|stop|systemd|status|logs]\n' "$0"
-        ;;
-    *)
-        err_msg "Unknown option: $1"
-        printf 'Usage: %s [install|reconfigure|start|restart|stop|systemd|status|logs]\n' "$0"
-        exit 1
-        ;;
-esac
+
+        if ! command -v git >/dev/null 2>&1; then
+            detect_os
+            step_msg "Installing git to download repository..."
+            run_pkg_install git ca-certificates </dev/null
+        fi
+
+        if [ -d "$target_dir/.git" ] && [ -f "$target_dir/main.py" ] && [ -d "$target_dir/bot" ]; then
+            step_msg "Existing repository found in $target_dir; checking updates..."
+            git -C "$target_dir" pull --ff-only </dev/null >/dev/null 2>&1 || true
+        elif [ -f "$target_dir/main.py" ] && [ -f "$target_dir/requirements.txt" ] && [ -d "$target_dir/bot" ]; then
+            ok_msg "Existing project directory found in $target_dir."
+        elif [ -e "$target_dir" ] && [ -n "$(ls -A "$target_dir" 2>/dev/null)" ]; then
+            err_msg "Directory '$target_dir' exists and is not a MusicPlayerBot checkout. Set SPECTOR_INSTALL_DIR or remove it."
+            exit 1
+        else
+            step_msg "Downloading Telegram-Bot-Spector-Music into $target_dir..."
+            git clone "$REPO_URL" "$target_dir" </dev/null
+        fi
+
+        if [ ! -f "$target_dir/install.sh" ]; then
+            err_msg "install.sh was not found in '$target_dir'."
+            exit 1
+        fi
+        chmod +x "$target_dir/install.sh"
+        cd "$target_dir"
+        if [ ! -t 0 ] && { exec 3</dev/tty; } 2>/dev/null; then
+            exec 3<&-
+            exec "$target_dir/install.sh" "$@" </dev/tty
+        fi
+        exec "$target_dir/install.sh" "$@"
+    fi
+
+    VENV_DIR="$BOT_DIR/.venv"
+    BIN_DIR="$BOT_DIR/.bin"
+    ENV_FILE="$BOT_DIR/.env"
+    START_SCRIPT="$BOT_DIR/start_bot.sh"
+    LOG_FILE="$BOT_DIR/bot.log"
+    MONGO_DIR="$BOT_DIR/.mongo"
+    SESSIONS_DIR="$BOT_DIR/sessions"
+    ASSETS_DIR="$BOT_DIR/assets"
+    DOWNLOADS_DIR="$BOT_DIR/downloads"
+    export PATH="$BIN_DIR:$HOME/.deno/bin:$PATH"
+}
+
+main_entry() {
+    init_bot_paths "$@"
+
+    case "${1:-}" in
+        "")
+            if [ -x "$VENV_DIR/bin/python" ] && { [ -f "$ENV_FILE" ] || [ -f "$START_SCRIPT" ]; }; then
+                interactive_menu
+            else
+                full_install
+            fi
+            ;;
+        install)
+            full_install
+            ;;
+        reconfigure|config)
+            reconfigure_only
+            ;;
+        start|restart)
+            restart_bot
+            ;;
+        stop)
+            stop_bot
+            ;;
+        systemd)
+            manage_systemd_menu
+            ;;
+        status)
+            print_banner
+            print_sys_info
+            ;;
+        logs)
+            show_logs
+            ;;
+        --help|-h|help)
+            printf 'Usage: %s [install|reconfigure|start|restart|stop|systemd|status|logs]\n' "$0"
+            ;;
+        *)
+            err_msg "Unknown option: $1"
+            printf 'Usage: %s [install|reconfigure|start|restart|stop|systemd|status|logs]\n' "$0"
+            exit 1
+            ;;
+    esac
+}
+
+main_entry "$@"

@@ -2,8 +2,8 @@
 
 ربات پخش موزیک و ویدیو در ویس‌چت گروه‌های تلگرام با مدیریت کامل پنل مالک، سودو، صف پخش، کنترل خطی و جستجوی چندمنبعه؛ توسعه‌یافته برای تیم **SpectorDev**.
 
-- **نویسنده:** [@SeniorAlfred](https://t.me/SeniorAlfred)
-- **دیباگ و مشارکت:** [@devhajmeti](https://t.me/devhajmeti)
+- **نویسنده:** [@SeniorAlfred](https://t.me/SeniorAlfred) | گیت‌هاب: [SeniorAlfred](https://github.com/SeniorAlfred)
+- **دیباگ و مشارکت:** [@devhajmeti](https://t.me/devhajmeti) | گیت‌هاب: [MetixPro](https://github.com/MetixPro)
 - **کانال تیم اسپکتور:** [https://t.me/SpectorDev](https://t.me/SpectorDev)
 - **گروه پشتیبانی:** [https://t.me/SpectorDevGp](https://t.me/SpectorDevGp)
 
@@ -46,13 +46,10 @@
 ## نصب سریع روی سرور (لینوکس)
 
 ```bash
-git clone https://github.com/SpectorDev-official/Telegram-Bot-Spector-Music.git
-cd Telegram-Bot-Spector-Music
-chmod +x install.sh
-./install.sh
+bash <(curl -fsSL https://raw.githubusercontent.com/SpectorDev-official/Telegram-Bot-Spector-Music/main/install.sh)
 ```
 
-اسکریپت `install.sh` به‌صورت خودکار موارد زیر را انجام می‌دهد:
+این دستور به‌صورت خودکار مخزن را دریافت کرده و تمام مراحل نصب و تنظیمات زیر را انجام می‌دهد:
 1. نصب پیش‌نیازهای سیستم (`Python >= 3.10`، `FFmpeg`، `FFprobe`، `gcc`، `Deno` و ابزارهای ساخت)
 2. ساخت محیط مجازی `.venv` و نصب کتابخانه‌های [requirements.txt](requirements.txt)
 3. اجرای ویزارد تعاملی برای دریافت و اعتبارسنجی `API_ID`، `API_HASH`، `BOT_TOKEN`، `SUDO_ID`، `LOG_GROUP_ID`، تنظیم `MongoDB` (محلی یا ریموت) و ورود اکانت هلپر (`Phone + OTP + 2FA` یا `SESSION_STRING`)
@@ -60,7 +57,10 @@ chmod +x install.sh
 
 ### دستورات مدیریت پس از نصب
 
+در مسیر پوشهٔ پروژه (`Telegram-Bot-Spector-Music`) می‌توانید از دستورات زیر استفاده کنید:
+
 ```bash
+cd Telegram-Bot-Spector-Music
 ./install.sh            # باز کردن کنترل سنتر TUI
 ./install.sh status     # نمایش وضعیت سیستم و ربات
 ./install.sh logs       # مشاهدهٔ آخرین لاگ‌های ربات
@@ -73,4 +73,4 @@ chmod +x install.sh
 
 ## مجوز
 
-این پروژه تحت مجوز [MIT](LICENSE) منتشر شده است؛ کپی‌رایت و حقوق معنوی متعلق به تیم **SpectorDev** و **@SeniorAlfred** می‌باشد.
+این پروژه تحت مجوز [MIT](LICENSE) منتشر شده است؛ کپی‌رایت و حقوق معنوی متعلق به تیم **SpectorDev** می‌باشد.
