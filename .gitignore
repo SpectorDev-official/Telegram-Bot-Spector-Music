@@ -1,0 +1,14 @@
+.env
+start_bot.sh
+.venv/
+.mongo/
+.bin/
+sessions/
+downloads/
+*.session
+*.session-journal
+*.log
+__pycache__/
+*.py[cod]
+*.egg-info/
+.DS_Store
