@@ -62,12 +62,30 @@ bash <(curl -fsSL https://raw.githubusercontent.com/SpectorDev-official/Telegram
 ```bash
 cd Telegram-Bot-Spector-Music
 ./install.sh            # باز کردن کنترل سنتر TUI
-./install.sh status     # نمایش وضعیت سیستم و ربات
-./install.sh logs       # مشاهدهٔ آخرین لاگ‌های ربات
-./install.sh restart    # راه‌اندازی مجدد ربات
-./install.sh stop       # توقف ربات
+./install.sh status      # نمایش وضعیت سیستم و ربات
+./install.sh logs        # مشاهدهٔ آخرین لاگ‌های ربات
+./install.sh restart     # راه‌اندازی مجدد ربات
+./install.sh stop        # توقف ربات
+./install.sh update      # بررسی و نصب نسخهٔ جدید از گیت‌هاب
 ./install.sh reconfigure # ویرایش تنظیمات .env یا تغییر اکانت هلپر
 ```
+
+---
+
+## بروزرسانی به نسخهٔ جدید (Update)
+
+هر زمان نسخهٔ جدیدی در گیت‌هاب منتشر شود، بدون از دست رفتن تنظیمات (`.env` / `start_bot.sh`)، نشست‌های تلگرام (`sessions/`)، دیتابیس (`.mongo/`) و محیط مجازی (`.venv`) می‌توانید ربات را به‌سادگی بروزرسانی کنید:
+
+- **از داخل پوشهٔ ربات:**
+  ```bash
+  ./install.sh update --check   # بررسی وجود نسخهٔ جدید بدون تغییر فایل‌ها
+  ./install.sh update           # دریافت آخرین نسخه از گیت‌هاب، آپدیت وابستگی‌ها و ری‌استارت خودکار
+  ```
+- **از طریق منوی `TUI`:** دستور `./install.sh` را اجرا کرده و گزینهٔ **`7) Update Bot from GitHub`** را انتخاب کنید.
+- **بروزرسانی تک‌خطی مستقیم از گیت‌هاب (مناسب حتی برای نسخه‌های قدیمی‌تر مثل `v1.0.0`):**
+  ```bash
+  bash <(curl -fsSL https://raw.githubusercontent.com/SpectorDev-official/Telegram-Bot-Spector-Music/main/install.sh) update
+  ```
 
 ---
 

@@ -22,10 +22,10 @@ import os
 from pyrogram import filters
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ChatAdministratorRights, CallbackQuery
 from pyrogram.enums import ChatMemberStatus
-from pyrogram.errors import UserAlreadyParticipant, RPCError, UserNotParticipant, FloodWait
+from pyrogram.errors import RPCError, UserNotParticipant, FloodWait
 from pytgcalls import types
 from bot.config import HELPER_USERNAME, SUDO_ID
-from bot.shared import app, assistant, call_py, current_playing, chat_locks, groups_collection, settings_collection, resolve_helper_user, ensure_helper_ready, close_telegram_group_call, friendly_error, safe_edit_markup, safe_edit_text, safe_reply_text, play_with_retry, send_player_panel, BASE_DIR, ASSETS_DIR
+from bot.shared import app, assistant, call_py, current_playing, chat_locks, groups_collection, settings_collection, resolve_helper_user, ensure_helper_ready, unban_helper_if_banned, join_assistant_to_chat, promote_helper_member, close_telegram_group_call, friendly_error, safe_edit_markup, safe_edit_text, safe_reply_text, play_with_retry, send_player_panel, BASE_DIR, ASSETS_DIR
 
 _call_tokens = {}
 
@@ -776,30 +776,16 @@ async def add_helper_cmd_text(client, message):
         helper_member = await client.get_chat_member(chat_id, helper_user.id)
         
         if helper_member.status == ChatMemberStatus.BANNED:
-            try:
-                await client.unban_chat_member(chat_id, helper_user.id)
-                await asyncio.sleep(1)
-            except Exception:
-                await message.reply_text("ربات توسط مدیر دیگری بن شده است !")
+            unbanned, unban_err = await unban_helper_if_banned(client, chat_id, helper_user.id)
+            if not unbanned:
+                await message.reply_text(unban_err)
                 return
 
         elif helper_member.status not in [ChatMemberStatus.LEFT, ChatMemberStatus.BANNED]:
             await message.reply_text(" **ربات هلپر در گروه موجود است!**")
             if helper_member.status != ChatMemberStatus.ADMINISTRATOR:
                 try:
-                    await client.promote_chat_member(
-                        chat_id,
-                        helper_user.id,
-                        ChatAdministratorRights(
-                            can_manage_chat=True,
-                            can_delete_messages=True,
-                            can_manage_video_chats=True,
-                            can_restrict_members=True,
-                            can_promote_members=True,
-                            can_invite_users=True,
-                            can_pin_messages=True
-                        )
-                    )
+                    await promote_helper_member(client, chat_id, helper_user.id, full=True)
                 except:
                     pass
             return
@@ -816,38 +802,13 @@ async def add_helper_cmd_text(client, message):
         if not (me.status == ChatMemberStatus.ADMINISTRATOR and me.privileges and me.privileges.can_promote_members and me.privileges.can_invite_users):
             await status_msg.edit_text("❌ ربات برای انجام این کار باید **فول ادمین** باشد (دسترسی افزودن و ارتقای اعضا).")
             return
-        
-        invite_link = None
-        try:
-            invite_link = await client.export_chat_invite_link(chat_id)
-            await assistant.join_chat(invite_link)
-            await asyncio.sleep(1)
-        except UserAlreadyParticipant:
-            pass
-        except Exception:
-            try:
-                await client.unban_chat_member(chat_id, helper_user.id)
-                await asyncio.sleep(1)
-                if not invite_link:
-                    invite_link = await client.export_chat_invite_link(chat_id)
-                await assistant.join_chat(invite_link)
-            except:
-                await status_msg.edit_text("ربات توسط مدیر دیگری بن شده است !")
-                return
 
-        await client.promote_chat_member(
-            chat_id,
-            helper_user.id,
-            ChatAdministratorRights(
-                can_manage_chat=True,
-                can_delete_messages=True,
-                can_manage_video_chats=True,
-                can_restrict_members=True,
-                can_promote_members=True,
-                can_invite_users=True,
-                can_pin_messages=True
-            )
-        )
+        joined, join_err = await join_assistant_to_chat(client, chat_id, helper_user, max_flood_sleep=15)
+        if not joined:
+            await status_msg.edit_text(join_err)
+            return
+
+        await promote_helper_member(client, chat_id, helper_user.id, full=True)
         await status_msg.edit_text(" **هلپر با موفقیت وارد شد و ادمین گردید.**")
 
     except RPCError as rpc_err:

@@ -27,7 +27,7 @@ from datetime import datetime
 from pyrogram import filters
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ChatAdministratorRights, LinkPreviewOptions
 from pyrogram.enums import ChatMemberStatus, ChatMembersFilter
-from pyrogram.errors import FloodWait, MessageNotModified, UserNotParticipant, RPCError, UserAlreadyParticipant
+from pyrogram.errors import FloodWait, MessageNotModified, UserNotParticipant, RPCError
 from pytgcalls import filters as ptg_filters, types
 
 from bot.config import (
@@ -36,7 +36,7 @@ from bot.config import (
     SUDO_ID, HELPER_USERNAME, LOG_GROUP_ID, LOG_TEXT, LEFT_LOG_TEXT, DOWNLOADS_DIR
 )
 from bot.handlers import controls, search, help, owner
-from bot.shared import app, assistant, call_py, current_playing, replay_cache, setup_cache, groups_collection, settings_collection, kicked_collection, users_collection, chat_locks, resolve_helper_user, ensure_helper_ready, friendly_error, safe_edit_text, safe_edit_markup, safe_send_message, safe_reply_text, play_with_retry, send_player_panel, main_loop, _answered_cq_ids, logger
+from bot.shared import app, assistant, call_py, current_playing, replay_cache, setup_cache, groups_collection, settings_collection, kicked_collection, users_collection, chat_locks, resolve_helper_user, ensure_helper_ready, unban_helper_if_banned, join_assistant_to_chat, promote_helper_member, friendly_error, safe_edit_text, safe_edit_markup, safe_send_message, safe_reply_text, play_with_retry, send_player_panel, main_loop, _answered_cq_ids, logger
 
 back_button = InlineKeyboardButton(" ↻ ", callback_data="back_to_start")
 back_keyboard = InlineKeyboardMarkup([[back_button]])
@@ -1400,49 +1400,25 @@ async def add_helper_callback(client, query: CallbackQuery):
         try:
             helper_status = await client.get_chat_member(chat.id, helper_user.id)
             if helper_status.status == ChatMemberStatus.BANNED:
-                try:
-                    await client.unban_chat_member(chat.id, helper_user.id)
-                    await asyncio.sleep(1)
-                except Exception:
-                    await query.answer("ربات توسط مدیر دیگری بن شده است !", show_alert=True)
+                unbanned, unban_err = await unban_helper_if_banned(client, chat.id, helper_user.id)
+                if not unbanned:
+                    await query.answer(unban_err[:180], show_alert=True)
                     return
         except UserNotParticipant:
             pass
         except Exception:
             pass
 
-        invite_link = None
-        try:
-            invite_link = await client.export_chat_invite_link(chat.id)
-            await assistant.join_chat(invite_link)
-            await asyncio.sleep(2)
-        except UserAlreadyParticipant:
-            pass
-        except Exception:
+        joined, join_err = await join_assistant_to_chat(client, chat.id, helper_user, max_flood_sleep=5)
+        if not joined:
             try:
-                await client.unban_chat_member(chat.id, helper_user.id)
-                await asyncio.sleep(1)
-                if not invite_link:
-                    invite_link = await client.export_chat_invite_link(chat.id)
-                await assistant.join_chat(invite_link)
-            except:
-                await query.answer("ربات توسط مدیر دیگری بن شده است !", show_alert=True)
-                return
+                await query.answer(join_err[:180], show_alert=True)
+            except Exception:
+                await safe_edit_text(query.message, join_err)
+            return
 
         try:
-            await client.promote_chat_member(
-                chat.id,
-                helper_user.id,
-                ChatAdministratorRights(
-                    can_manage_chat=True,
-                    can_delete_messages=True,
-                    can_manage_video_chats=True,
-                    can_restrict_members=True,
-                    can_promote_members=True,
-                    can_invite_users=True,
-                    can_pin_messages=True
-                )
-            )
+            await promote_helper_member(client, chat.id, helper_user.id, full=True)
             await query.answer("هلپر با موفقیت اضافه و ادمین شد.", show_alert=True)
             await query.message.delete()
 

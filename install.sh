@@ -21,7 +21,12 @@ set -euo pipefail
 
 export LC_ALL="${LC_ALL:-C.UTF-8}" 2>/dev/null || true
 
-REPO_URL="https://github.com/SpectorDev-official/Telegram-Bot-Spector-Music.git"
+REPO_SLUG="SpectorDev-official/Telegram-Bot-Spector-Music"
+REPO_URL="https://github.com/${REPO_SLUG}.git"
+RELEASES_API_URL="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
+RELEASES_WEB_URL="https://github.com/${REPO_SLUG}/releases/latest"
+RAW_INSTALL_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/install.sh"
+ARCHIVE_MAIN_URL="https://github.com/${REPO_SLUG}/archive/refs/heads/main.tar.gz"
 SERVICE_NAME="spector-musicbot"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 BOT_DIR=""
@@ -241,9 +246,85 @@ is_bot_running() {
     return 1
 }
 
+get_local_version() {
+    if [ -f "$BOT_DIR/VERSION" ]; then
+        local v
+        v="$(tr -d ' \t\r\n' < "$BOT_DIR/VERSION" 2>/dev/null || true)"
+        if [ -n "$v" ]; then
+            printf '%s' "$v"
+            return 0
+        fi
+    fi
+    if [ -d "$BOT_DIR/.git" ] && command -v git >/dev/null 2>&1; then
+        local tag
+        tag="$(git -C "$BOT_DIR" describe --tags --abbrev=0 2>/dev/null || true)"
+        if [ -n "$tag" ]; then
+            printf '%s' "$tag"
+            return 0
+        fi
+        local sha
+        sha="$(git -C "$BOT_DIR" rev-parse --short HEAD 2>/dev/null || true)"
+        if [ -n "$sha" ]; then
+            printf '%s' "$sha"
+            return 0
+        fi
+    fi
+    printf 'v1.0.0'
+}
+
+fetch_latest_release_json() {
+    local timeout_sec="${1:-4}"
+    local py_cmd=""
+    if [ -x "$VENV_DIR/bin/python" ]; then
+        py_cmd="$VENV_DIR/bin/python"
+    else
+        py_cmd="$(find_best_python || command -v python3 || true)"
+    fi
+    if [ -n "$py_cmd" ]; then
+        "$py_cmd" - "$RELEASES_API_URL" "$RELEASES_WEB_URL" "$REPO_SLUG" "$timeout_sec" <<'PY' 2>/dev/null || true
+import json, sys, urllib.request
+
+api_url, web_url, slug, timeout_s = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
+out = {"tag": "", "name": "", "tarball_url": "", "html_url": "", "body": ""}
+try:
+    req = urllib.request.Request(api_url, headers={"Accept": "application/vnd.github+json", "User-Agent": "SpectorMusicBot-Updater"})
+    with urllib.request.urlopen(req, timeout=timeout_s) as r:
+        data = json.loads(r.read().decode("utf-8", errors="ignore"))
+        tag = str(data.get("tag_name") or "").strip()
+        if tag:
+            out["tag"] = tag
+            out["name"] = str(data.get("name") or tag).strip()
+            out["tarball_url"] = f"https://github.com/{slug}/archive/refs/tags/{tag}.tar.gz"
+            out["html_url"] = str(data.get("html_url") or f"https://github.com/{slug}/releases/tag/{tag}").strip()
+            out["body"] = str(data.get("body") or "").strip()
+except Exception:
+    pass
+
+if not out["tag"]:
+    try:
+        req = urllib.request.Request(web_url, headers={"User-Agent": "SpectorMusicBot-Updater"})
+        with urllib.request.urlopen(req, timeout=timeout_s) as r:
+            final_url = r.geturl()
+            if "/releases/tag/" in final_url:
+                tag = final_url.rsplit("/releases/tag/", 1)[-1].split("?", 1)[0].strip("/")
+                if tag:
+                    out["tag"] = tag
+                    out["name"] = tag
+                    out["tarball_url"] = f"https://github.com/{slug}/archive/refs/tags/{tag}.tar.gz"
+                    out["html_url"] = final_url
+    except Exception:
+        pass
+
+print(json.dumps(out, ensure_ascii=False))
+PY
+    fi
+}
+
 print_sys_info() {
+    local local_ver
+    local_ver="$(get_local_version)"
     if has_rich_venv; then
-        "$VENV_DIR/bin/python" - "$BOT_DIR" "$SERVICE_NAME" <<'PY'
+        "$VENV_DIR/bin/python" - "$BOT_DIR" "$SERVICE_NAME" "$local_ver" <<'PY'
 import os, platform, shutil, subprocess, sys
 from pathlib import Path
 from rich import box
@@ -253,6 +334,7 @@ from rich.table import Table
 
 bot_dir = Path(sys.argv[1])
 service_name = sys.argv[2]
+local_ver = sys.argv[3]
 console = Console()
 
 os_pretty = platform.system()
@@ -340,6 +422,7 @@ tbl = Table(title="[bold blue]System Status[/]", box=box.ROUNDED, border_style="
 tbl.add_column("Field", style="bold cyan", width=15, no_wrap=True)
 tbl.add_column("Details", no_wrap=False)
 tbl.add_row("OS / Arch", f"{os_pretty} ({arch})")
+tbl.add_row("Version", f"[bold white]{local_ver}[/]")
 tbl.add_row("Toolchain", f"[green]Python {py_ver}[/]  •  {ff_ver}  •  {js_rt}")
 tbl.add_row("Database", mongo_state)
 tbl.add_row("Config", f"{env_state}  •  {sess_state}")
@@ -387,16 +470,18 @@ PY
 
     local os_str="${OS_PRETTY:0:32} ($ARCH)"
     local r1="OS / Arch : $os_str"
-    local r2="Python    : $(printf '%-17s' "$py_ver") FFmpeg  : $ff_ver"
-    local r3="JS Runtime: $(printf '%-17s' "$js_ver") MongoDB : $mongo_state"
-    local r4="Config    : $(printf '%-17s' "$env_state") Bot     : $svc_state"
-    local s4="Config    : $(printf '%-17s' "$env_state") Bot     : ${svc_color}${svc_state}${C_RESET}"
+    local r2="Version   : $local_ver"
+    local r3="Python    : $(printf '%-17s' "$py_ver") FFmpeg  : $ff_ver"
+    local r4="JS Runtime: $(printf '%-17s' "$js_ver") MongoDB : $mongo_state"
+    local r5="Config    : $(printf '%-17s' "$env_state") Bot     : $svc_state"
+    local s5="Config    : $(printf '%-17s' "$env_state") Bot     : ${svc_color}${svc_state}${C_RESET}"
 
     box_top "${C_BLUE}" "System Status"
     box_row "${C_BLUE}" "$r1" "$r1"
     box_row "${C_BLUE}" "$r2" "$r2"
     box_row "${C_BLUE}" "$r3" "$r3"
-    box_row "${C_BLUE}" "$r4" "$s4"
+    box_row "${C_BLUE}" "$r4" "$r4"
+    box_row "${C_BLUE}" "$r5" "$s5"
     box_bottom "${C_BLUE}"
     printf '\n'
 }
@@ -458,6 +543,15 @@ install_portable_deno() {
     warn_msg "Downloaded Deno binary could not run on this CPU."
     rm -f "$BIN_DIR/deno"
     return 1
+}
+
+ensure_silence_asset() {
+    mkdir -p "$DOWNLOADS_DIR" "$SESSIONS_DIR" "$ASSETS_DIR"
+    if [ ! -f "$ASSETS_DIR/silence.mp3" ] && command -v ffmpeg >/dev/null 2>&1; then
+        step_msg "Generating missing assets/silence.mp3..."
+        ffmpeg -y -loglevel error -f lavfi -i anullsrc=r=48000:cl=stereo -t 1 -q:a 9 -acodec libmp3lame "$ASSETS_DIR/silence.mp3"
+        ok_msg "Generated assets/silence.mp3."
+    fi
 }
 
 install_system_prereqs() {
@@ -533,12 +627,7 @@ install_system_prereqs() {
         ok_msg "yt-dlp JS runtime ready ($JS_RUNTIME_INFO)."
     fi
 
-    mkdir -p "$DOWNLOADS_DIR" "$SESSIONS_DIR" "$ASSETS_DIR"
-    if [ ! -f "$ASSETS_DIR/silence.mp3" ]; then
-        step_msg "Generating missing assets/silence.mp3..."
-        ffmpeg -y -loglevel error -f lavfi -i anullsrc=r=48000:cl=stereo -t 1 -q:a 9 -acodec libmp3lame "$ASSETS_DIR/silence.mp3"
-        ok_msg "Generated assets/silence.mp3."
-    fi
+    ensure_silence_asset
 }
 
 setup_python_venv() {
@@ -1435,6 +1524,7 @@ Console().print(
         "[bold cyan]./install.sh logs[/]        Recent Bot Logs\n"
         "[bold cyan]./install.sh restart[/]     Restart Bot\n"
         "[bold cyan]./install.sh stop[/]        Stop Bot\n"
+        "[bold cyan]./install.sh update[/]      Update Bot from GitHub\n"
         "[bold cyan]./install.sh reconfigure[/] Update .env / Helper Login",
         title="[bold green]SpectorDev MusicPlayerBot Management[/]",
         border_style="green",
@@ -1451,6 +1541,7 @@ PY
     box_row "${C_GREEN}" "Folder: $BOT_DIR" "Folder: $BOT_DIR"
     box_row "${C_GREEN}" "./install.sh status      | ./install.sh logs" "./install.sh status      | ./install.sh logs"
     box_row "${C_GREEN}" "./install.sh restart     | ./install.sh stop" "./install.sh restart     | ./install.sh stop"
+    box_row "${C_GREEN}" "./install.sh update      | ./install.sh check-update" "./install.sh update      | ./install.sh check-update"
     box_row "${C_GREEN}" "./install.sh reconfigure | ./install.sh systemd" "./install.sh reconfigure | ./install.sh systemd"
     box_bottom "${C_GREEN}"
     printf '\n'
@@ -1473,6 +1564,227 @@ reconfigure_only() {
     fi
     run_tui_wizard
     print_completion_footer
+}
+
+_post_update_cmd() {
+    local was_running="${1:-0}"
+    local py_cmd=""
+    if [ -x "$VENV_DIR/bin/python" ]; then
+        py_cmd="$VENV_DIR/bin/python"
+    else
+        setup_python_venv
+        py_cmd="$VENV_DIR/bin/python"
+    fi
+
+    if [ -x "$VENV_DIR/bin/pip" ] && [ -f "$BOT_DIR/requirements.txt" ]; then
+        step_msg "Syncing Python dependencies from requirements.txt..."
+        if ! "$VENV_DIR/bin/pip" install -q --disable-pip-version-check -r "$BOT_DIR/requirements.txt"; then
+            err_msg "Failed to install updated requirements.txt packages."
+            exit 1
+        fi
+        "$VENV_DIR/bin/pip" install -q --disable-pip-version-check "rich>=13.7.0"
+    fi
+
+    ensure_silence_asset
+    step_msg "Verifying Python syntax across updated files..."
+    "$py_cmd" -m compileall -q "$BOT_DIR/main.py" "$BOT_DIR/bot"
+    ok_msg "Updated successfully to $(get_local_version)."
+
+    if [ "$was_running" = "1" ]; then
+        step_msg "Restarting bot with updated version..."
+        restart_bot
+    else
+        warn_msg "Bot was not running before update; start anytime with: ./install.sh start"
+    fi
+}
+
+update_bot_cmd() {
+    local check_only=0
+    local assume_yes=0
+    local force_update=0
+    for arg in "$@"; do
+        case "$arg" in
+            --check|-c) check_only=1 ;;
+            --yes|-y) assume_yes=1 ;;
+            --force|-f) force_update=1 ;;
+        esac
+    done
+
+    print_banner
+    local local_ver rel_json latest_tag rel_name tarball_url html_url rel_body
+    local_ver="$(get_local_version)"
+    step_msg "Checking GitHub for updates (current: $local_ver)..."
+    rel_json="$(fetch_latest_release_json 6)"
+
+    local py_cmd=""
+    if [ -x "$VENV_DIR/bin/python" ]; then
+        py_cmd="$VENV_DIR/bin/python"
+    else
+        py_cmd="$(find_best_python || command -v python3 || true)"
+    fi
+
+    latest_tag=""
+    rel_name=""
+    tarball_url=""
+    html_url=""
+    rel_body=""
+    if [ -n "$py_cmd" ] && [ -n "$rel_json" ]; then
+        eval "$("$py_cmd" - "$rel_json" <<'PY'
+import json, shlex, sys
+d = json.loads(sys.argv[1])
+print(f"latest_tag={shlex.quote(d.get('tag', ''))}")
+print(f"rel_name={shlex.quote(d.get('name', ''))}")
+print(f"tarball_url={shlex.quote(d.get('tarball_url', ''))}")
+print(f"html_url={shlex.quote(d.get('html_url', ''))}")
+print(f"rel_body={shlex.quote(d.get('body', ''))}")
+PY
+)"
+    fi
+
+    local has_git=0 local_sha="" remote_sha="" has_update=0
+    if [ -d "$BOT_DIR/.git" ] && command -v git >/dev/null 2>&1; then
+        has_git=1
+        local_sha="$(git -C "$BOT_DIR" rev-parse --short HEAD 2>/dev/null || true)"
+        if git -C "$BOT_DIR" fetch "$REPO_URL" main --tags --force </dev/null >/dev/null 2>&1; then
+            remote_sha="$(git -C "$BOT_DIR" rev-parse --short FETCH_HEAD 2>/dev/null || true)"
+            if [ -n "$local_sha" ] && [ -n "$remote_sha" ] && [ "$local_sha" != "$remote_sha" ]; then
+                if ! git -C "$BOT_DIR" merge-base --is-ancestor FETCH_HEAD HEAD >/dev/null 2>&1; then
+                    has_update=1
+                fi
+            fi
+        else
+            warn_msg "Could not fetch git history from $REPO_URL; using GitHub release check."
+        fi
+    fi
+
+    if [ -n "$latest_tag" ] && [ -n "$py_cmd" ]; then
+        local tag_is_newer="0"
+        tag_is_newer="$("$py_cmd" - "$local_ver" "$latest_tag" <<'PY' 2>/dev/null || echo 0
+import re, sys
+def parse(v):
+    nums = [int(x) for x in re.findall(r'\d+', v)]
+    return tuple(nums) if nums else (0,)
+lv, rv = parse(sys.argv[1]), parse(sys.argv[2])
+print("1" if rv > lv else "0")
+PY
+)"
+        if [ "$tag_is_newer" = "1" ]; then
+            has_update=1
+        fi
+    elif [ -n "$latest_tag" ] && [ "$latest_tag" != "$local_ver" ]; then
+        has_update=1
+    elif [ -z "$latest_tag" ] && [ "$has_git" -eq 0 ]; then
+        has_update=1
+    fi
+
+    if [ -n "$latest_tag" ]; then
+        ok_msg "Latest GitHub release: $latest_tag${rel_name:+ ($rel_name)}"
+    else
+        warn_msg "No published GitHub release tag detected; comparing with main branch."
+    fi
+    if [ -n "$local_sha" ] && [ -n "$remote_sha" ]; then
+        step_msg "Local commit: $local_sha  |  Remote main: $remote_sha"
+    fi
+
+    if [ "$has_update" -eq 0 ] && [ "$force_update" -eq 0 ]; then
+        ok_msg "Already up to date ($local_ver)."
+        return 0
+    fi
+
+    if [ -n "$rel_body" ]; then
+        printf '\n  %sRelease Notes:%s\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
+        printf '%s\n' "$rel_body" | head -n 14 | sed 's/^/    /'
+        printf '\n'
+    fi
+
+    if [ "$check_only" -eq 1 ]; then
+        if [ "$has_update" -eq 1 ]; then
+            warn_msg "Update available! Run './install.sh update' to install it."
+        fi
+        return 0
+    fi
+
+    if [ "$assume_yes" -eq 0 ] && [ -t 0 ]; then
+        local ans=""
+        read -r -p "  ${C_VIOLET}▸ Apply update now? (preserves config, sessions & DB) [Y/n]: ${C_RESET}" ans
+        if [[ "${ans:-Y}" =~ ^[Nn]$ ]]; then
+            warn_msg "Update cancelled."
+            return 0
+        fi
+    fi
+
+    local was_running=0
+    if is_bot_running; then
+        was_running=1
+        stop_bot
+    fi
+
+    if [ "$has_git" -eq 1 ] && [ -n "$remote_sha" ]; then
+        local dirty
+        dirty="$(git -C "$BOT_DIR" -c core.fileMode=false status --porcelain --untracked-files=no 2>/dev/null || true)"
+        if [ -n "$dirty" ]; then
+            local stash_label="spector-pre-update-$(date +%Y%m%d-%H%M%S)"
+            warn_msg "Local modifications detected; saving backup in git stash ($stash_label)..."
+            git -C "$BOT_DIR" -c core.fileMode=false stash push -m "$stash_label" >/dev/null 2>&1 || true
+        fi
+        step_msg "Applying git update from main..."
+        if ! git -C "$BOT_DIR" -c core.fileMode=false checkout -B main FETCH_HEAD </dev/null >/dev/null 2>&1; then
+            if ! git -C "$BOT_DIR" -c core.fileMode=false merge --ff-only FETCH_HEAD </dev/null; then
+                err_msg "Git update failed. Check repository status in $BOT_DIR."
+                if [ "$was_running" -eq 1 ]; then
+                    restart_bot || true
+                fi
+                return 1
+            fi
+        fi
+    else
+        local dl_url="${tarball_url:-$ARCHIVE_MAIN_URL}"
+        local tmp_dir extracted_dir
+        tmp_dir="$(mktemp -d)"
+        TMP_FILES+=("$tmp_dir")
+        step_msg "Downloading update archive from GitHub..."
+        if ! curl -fsSL "$dl_url" -o "$tmp_dir/update.tar.gz"; then
+            if [ "$dl_url" != "$ARCHIVE_MAIN_URL" ] && curl -fsSL "$ARCHIVE_MAIN_URL" -o "$tmp_dir/update.tar.gz"; then
+                :
+            else
+                err_msg "Failed to download update archive from GitHub."
+                if [ "$was_running" -eq 1 ]; then
+                    restart_bot || true
+                fi
+                return 1
+            fi
+        fi
+        tar -xzf "$tmp_dir/update.tar.gz" -C "$tmp_dir"
+        extracted_dir="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+        if [ -z "$extracted_dir" ] || [ ! -f "$extracted_dir/main.py" ] || [ ! -d "$extracted_dir/bot" ]; then
+            err_msg "Downloaded archive does not look like a valid bot release."
+            if [ "$was_running" -eq 1 ]; then
+                restart_bot || true
+            fi
+            return 1
+        fi
+
+        step_msg "Updating bot files (keeping .env, start_bot.sh, sessions, .mongo, .venv)..."
+        for f in main.py install.sh requirements.txt README.md LICENSE VERSION .gitignore; do
+            if [ -f "$extracted_dir/$f" ]; then
+                cp -f "$extracted_dir/$f" "$BOT_DIR/$f"
+            fi
+        done
+        if [ -d "$extracted_dir/assets" ]; then
+            mkdir -p "$BOT_DIR/assets"
+            cp -rf "$extracted_dir/assets/." "$BOT_DIR/assets/"
+        fi
+        rm -rf "$BOT_DIR/bot.new" "$BOT_DIR/bot.old"
+        cp -rf "$extracted_dir/bot" "$BOT_DIR/bot.new"
+        if [ -d "$BOT_DIR/bot" ]; then
+            mv "$BOT_DIR/bot" "$BOT_DIR/bot.old"
+        fi
+        mv "$BOT_DIR/bot.new" "$BOT_DIR/bot"
+        rm -rf "$BOT_DIR/bot.old"
+    fi
+
+    chmod +x "$BOT_DIR/install.sh"
+    exec "$BOT_DIR/install.sh" _post_update "$was_running"
 }
 
 manage_systemd_menu() {
@@ -1540,11 +1852,12 @@ menu.add_row("3", "Start / Restart Bot")
 menu.add_row("4", "Stop Bot")
 menu.add_row("5", "View Recent Logs")
 menu.add_row("6", "Remove Systemd Service" if svc_exists else "Install & Enable Systemd Service")
+menu.add_row("7", "Update Bot from GitHub")
 menu.add_row("0", "Exit")
 console.print(menu)
 console.print()
 try:
-    ans = Prompt.ask("[bold magenta]Select an option[/]", choices=["1", "2", "3", "4", "5", "6", "0"], default="0")
+    ans = Prompt.ask("[bold magenta]Select an option[/]", choices=["1", "2", "3", "4", "5", "6", "7", "0"], default="0")
 except (KeyboardInterrupt, EOFError):
     ans = "0"
 menu_file.write_text(ans, encoding="utf-8")
@@ -1561,8 +1874,9 @@ PY
             printf '    %s4)%s Stop Bot\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
             printf '    %s5)%s View Recent Logs\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
             printf '    %s6)%s Manage Systemd Service\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
+            printf '    %s7)%s Update Bot from GitHub\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
             printf '    %s0)%s Exit\n\n' "${C_GRAY}${C_BOLD}" "${C_RESET}"
-            read -r -p "  ${C_VIOLET}▸ Choice [1-6, 0]: ${C_RESET}" choice
+            read -r -p "  ${C_VIOLET}▸ Choice [1-7, 0]: ${C_RESET}" choice
         fi
 
         case "${choice:-}" in
@@ -1572,6 +1886,7 @@ PY
             4) stop_bot; read -r -p "  ${C_DIM}Press Enter to return to Control Center...${C_RESET}" _ ;;
             5) printf '\n'; show_logs; printf '\n'; read -r -p "  ${C_DIM}Press Enter to return to Control Center...${C_RESET}" _ ;;
             6) manage_systemd_menu; read -r -p "  ${C_DIM}Press Enter to return to Control Center...${C_RESET}" _ ;;
+            7) update_bot_cmd; read -r -p "  ${C_DIM}Press Enter to return to Control Center...${C_RESET}" _ ;;
             0) exit 0 ;;
             *) warn_msg "Invalid choice."; sleep 1 ;;
         esac
@@ -1595,11 +1910,39 @@ init_bot_paths() {
         if [ -z "$target_dir" ]; then
             if [ -f "$PWD/main.py" ] && [ -f "$PWD/requirements.txt" ] && [ -d "$PWD/bot" ]; then
                 target_dir="$PWD"
+            elif [ -f "$PWD/Telegram-Bot-Spector-Music/main.py" ] && [ -d "$PWD/Telegram-Bot-Spector-Music/bot" ]; then
+                target_dir="$PWD/Telegram-Bot-Spector-Music"
+            elif [ -f "$HOME/Telegram-Bot-Spector-Music/main.py" ] && [ -d "$HOME/Telegram-Bot-Spector-Music/bot" ]; then
+                target_dir="$HOME/Telegram-Bot-Spector-Music"
             elif [ -w "$PWD" ] && [ "$PWD" != "/" ] && [ "$PWD" != "/tmp" ]; then
                 target_dir="$PWD/Telegram-Bot-Spector-Music"
             else
                 target_dir="$HOME/Telegram-Bot-Spector-Music"
             fi
+        fi
+
+        local is_update_cmd=0
+        case "${1:-}" in
+            update|upgrade|check-update|--update) is_update_cmd=1 ;;
+        esac
+
+        if [ "$is_update_cmd" -eq 1 ] && [ -f "$target_dir/main.py" ] && [ -d "$target_dir/bot" ]; then
+            BOT_DIR="$target_dir"
+            VENV_DIR="$BOT_DIR/.venv"
+            BIN_DIR="$BOT_DIR/.bin"
+            ENV_FILE="$BOT_DIR/.env"
+            START_SCRIPT="$BOT_DIR/start_bot.sh"
+            LOG_FILE="$BOT_DIR/bot.log"
+            MONGO_DIR="$BOT_DIR/.mongo"
+            SESSIONS_DIR="$BOT_DIR/sessions"
+            ASSETS_DIR="$BOT_DIR/assets"
+            DOWNLOADS_DIR="$BOT_DIR/downloads"
+            export PATH="$BIN_DIR:$HOME/.deno/bin:$PATH"
+            cd "$BOT_DIR"
+            if [ ! -t 0 ] && { exec </dev/tty; } 2>/dev/null; then
+                :
+            fi
+            return 0
         fi
 
         if ! command -v git >/dev/null 2>&1; then
@@ -1610,7 +1953,7 @@ init_bot_paths() {
 
         if [ -d "$target_dir/.git" ] && [ -f "$target_dir/main.py" ] && [ -d "$target_dir/bot" ]; then
             step_msg "Existing repository found in $target_dir; checking updates..."
-            git -C "$target_dir" pull --ff-only </dev/null >/dev/null 2>&1 || true
+            git -C "$target_dir" -c core.fileMode=false pull --ff-only </dev/null >/dev/null 2>&1 || true
         elif [ -f "$target_dir/main.py" ] && [ -f "$target_dir/requirements.txt" ] && [ -d "$target_dir/bot" ]; then
             ok_msg "Existing project directory found in $target_dir."
         elif [ -e "$target_dir" ] && [ -n "$(ls -A "$target_dir" 2>/dev/null)" ]; then
@@ -1679,12 +2022,27 @@ main_entry() {
         logs)
             show_logs
             ;;
+        update|upgrade|--update)
+            shift || true
+            update_bot_cmd "$@"
+            ;;
+        check-update)
+            shift || true
+            update_bot_cmd --check "$@"
+            ;;
+        _post_update)
+            shift || true
+            _post_update_cmd "${1:-0}"
+            ;;
+        version|--version|-v)
+            printf '%s\n' "$(get_local_version)"
+            ;;
         --help|-h|help)
-            printf 'Usage: %s [install|reconfigure|start|restart|stop|systemd|status|logs]\n' "$0"
+            printf 'Usage: %s [install|reconfigure|start|restart|stop|systemd|status|logs|update|check-update|version]\n' "$0"
             ;;
         *)
             err_msg "Unknown option: $1"
-            printf 'Usage: %s [install|reconfigure|start|restart|stop|systemd|status|logs]\n' "$0"
+            printf 'Usage: %s [install|reconfigure|start|restart|stop|systemd|status|logs|update|check-update|version]\n' "$0"
             exit 1
             ;;
     esac

@@ -23,7 +23,24 @@ import time
 from collections import defaultdict, deque
 from pyrogram import Client, raw
 from pyrogram.enums import ChatMemberStatus
-from pyrogram.errors import UserNotParticipant, UserAlreadyParticipant, FloodWait, MessageNotModified, MessageIdInvalid
+from pyrogram.errors import (
+    UserNotParticipant,
+    UserAlreadyParticipant,
+    FloodWait,
+    MessageNotModified,
+    MessageIdInvalid,
+    InviteRequestSent,
+    InviteHashExpired,
+    InviteHashInvalid,
+    ChannelsTooMuch,
+    UserBannedInChannel,
+    ChannelBanned,
+    PeerFlood,
+    UserRestricted,
+    FrozenMethodInvalid,
+    ChatAdminRequired,
+    RightForbidden,
+)
 from pyrogram.types import ChatAdministratorRights, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from pytgcalls import PyTgCalls
 from pymongo import MongoClient
@@ -112,6 +129,8 @@ def friendly_error(exc, context="عملیات"):
         return "🔗 لینک دعوت گروه منقضی یا نامعتبر است؛ دسترسی ساخت لینک دعوت ربات را بررسی کنید."
     if "invite_request_sent" in low:
         return "⏳ درخواست عضویت ربات دستیار ارسال شد؛ لطفاً ادمین گروه عضویت او را تایید کند."
+    if "frozen" in low or "user_restricted" in low:
+        return "⚠️ اکانت دستیار از سمت تلگرام محدود شده است؛ لطفاً دستیار را دستی به گروه اضافه کنید یا از نشست دیگری استفاده کنید."
     if "flood" in low:
         return "⏳ محدودیت موقت سرعت تلگرام فعال شده است؛ چند ثانیه صبر کرده و دوباره تلاش کنید."
     if "requested format" in low or "format is not available" in low:
@@ -166,6 +185,117 @@ async def _ensure_assistant_peer(chat_id):
         return False
 
 
+def _format_helper_ref(helper_user):
+    uname = getattr(helper_user, "username", None) or HELPER_USERNAME
+    if uname:
+        uname = uname if str(uname).startswith("@") else f"@{uname}"
+        return uname
+    return str(getattr(helper_user, "id", "هلپر"))
+
+
+async def unban_helper_if_banned(client, chat_id, helper_user_id):
+    try:
+        await client.unban_chat_member(chat_id, helper_user_id)
+        await asyncio.sleep(1)
+        return True, None
+    except (ChatAdminRequired, RightForbidden) as exc:
+        logger.warning("unban_chat_member forbidden in %s for %s: %r", chat_id, helper_user_id, exc)
+        return False, "🔐 اکانت دستیار در این گروه بن شده و ربات دسترسی آن‌بن (محدودکردن اعضا) ندارد؛ لطفاً دستی از بن خارج کنید."
+    except Exception as exc:
+        logger.warning("unban_chat_member failed in %s for %s: %r", chat_id, helper_user_id, exc)
+        return False, "⛔ اکانت دستیار توسط مدیر دیگری در این گروه بن شده است و امکان آن‌بن آن وجود ندارد."
+
+
+async def promote_helper_member(client, chat_id, helper_user_id, full=True):
+    rights = ChatAdministratorRights(
+        can_manage_chat=True,
+        can_delete_messages=True,
+        can_manage_video_chats=True,
+        can_restrict_members=full,
+        can_promote_members=full,
+        can_invite_users=True,
+        can_pin_messages=True,
+    )
+    await client.promote_chat_member(chat_id, helper_user_id, rights)
+
+
+async def join_assistant_to_chat(client, chat_id, helper_user, max_flood_sleep=12):
+    helper_ref = _format_helper_ref(helper_user)
+    chat_obj = None
+    try:
+        chat_obj = await client.get_chat(chat_id)
+    except Exception:
+        chat_obj = None
+
+    public_username = getattr(chat_obj, "username", None)
+    cached_link = getattr(chat_obj, "invite_link", None)
+    invite_link = None
+    used_cached_link = False
+
+    async def _try_join_once(force_new_link=False):
+        nonlocal invite_link, used_cached_link
+        if public_username and not force_new_link:
+            target = public_username
+        else:
+            if not force_new_link and cached_link and not invite_link:
+                invite_link = cached_link
+                used_cached_link = True
+            else:
+                invite_link = await client.export_chat_invite_link(chat_id)
+                used_cached_link = False
+            target = invite_link
+        res = await assistant.join_chat(target)
+        if type(res).__name__ == "ChatJoinResultRequestSent":
+            await client.approve_chat_join_request(chat_id, helper_user.id)
+        await asyncio.sleep(1.5)
+
+    for attempt in range(2):
+        try:
+            await _try_join_once(force_new_link=attempt > 0 and used_cached_link)
+            return True, None
+        except UserAlreadyParticipant:
+            return True, None
+        except InviteRequestSent:
+            try:
+                await client.approve_chat_join_request(chat_id, helper_user.id)
+                await asyncio.sleep(1)
+                return True, None
+            except Exception as exc:
+                logger.error("approve_chat_join_request failed in %s: %r", chat_id, exc, exc_info=exc)
+                return False, friendly_error(exc, "تایید عضویت هلپر")
+        except (InviteHashExpired, InviteHashInvalid) as exc:
+            if used_cached_link and attempt == 0:
+                continue
+            logger.error("join_assistant_to_chat invite error in %s: %r", chat_id, exc, exc_info=exc)
+            return False, "🔗 لینک دعوت گروه نامعتبر یا منقضی است؛ دسترسی دعوت ربات را بررسی کنید."
+        except FloodWait as fw:
+            wait_sec = int(getattr(fw, "value", 0) or 0)
+            logger.warning("join_assistant_to_chat FloodWait=%ss in %s (attempt=%s)", wait_sec, chat_id, attempt + 1)
+            if attempt == 0 and 0 < wait_sec <= max_flood_sleep:
+                await asyncio.sleep(wait_sec + 1)
+                continue
+            return False, f"⏳ تلگرام موقتاً عضویت خودکار دستیار را محدود کرده است؛ لطفاً {wait_sec} ثانیه دیگر دوباره تلاش کنید یا اکانت دستیار ({helper_ref}) را دستی به گروه اضافه کنید."
+        except (UserBannedInChannel, ChannelBanned) as exc:
+            logger.warning("join_assistant_to_chat banned error in %s: %r", chat_id, exc)
+            if attempt == 0:
+                unbanned, unban_err = await unban_helper_if_banned(client, chat_id, helper_user.id)
+                if not unbanned:
+                    return False, unban_err
+                continue
+            return False, "⛔ اکانت دستیار توسط مدیر دیگری در این گروه بن شده است!"
+        except (FrozenMethodInvalid, UserRestricted, PeerFlood) as exc:
+            logger.error("join_assistant_to_chat account restriction in %s: %r", chat_id, exc, exc_info=exc)
+            return False, f"⚠️ اکانت دستیار ({helper_ref}) فعلاً محدودیت عضویت از سمت تلگرام دارد؛ لطفاً دستی آن را به گروه اضافه کنید."
+        except ChannelsTooMuch as exc:
+            logger.error("join_assistant_to_chat ChannelsTooMuch in %s: %r", chat_id, exc)
+            return False, "⚠️ تعداد گروه‌ها و کانال‌های اکانت دستیار به سقف مجاز تلگرام رسیده است."
+        except Exception as exc:
+            logger.error("join_assistant_to_chat failed in %s: %r", chat_id, exc, exc_info=exc)
+            return False, friendly_error(exc, "عضویت هلپر در گروه")
+
+    return False, "❌ افزودن هلپر به گروه انجام نشد؛ لطفاً دوباره تلاش کنید."
+
+
 async def ensure_helper_ready(client, chat_id, auto_join=True):
     try:
         helper_user = await resolve_helper_user(client)
@@ -189,12 +319,10 @@ async def ensure_helper_ready(client, chat_id, auto_join=True):
         logger.warning("get_chat_member for helper in %s raised: %s", chat_id, exc)
 
     if is_banned and auto_join:
-        try:
-            await client.unban_chat_member(chat_id, helper_user.id)
-            await asyncio.sleep(1)
-            is_banned = False
-        except Exception:
-            return False, "⛔ ربات دستیار در این گروه بن شده است؛ لطفاً آن را از لیست مسدودشدگان خارج کرده یا دکمهٔ «افزودن هلپر» را بزنید.", True
+        unbanned, unban_err = await unban_helper_if_banned(client, chat_id, helper_user.id)
+        if not unbanned:
+            return False, unban_err, True
+        is_banned = False
     elif is_banned:
         return False, "⛔ ربات دستیار در این گروه بن شده است!", True
 
@@ -206,36 +334,13 @@ async def ensure_helper_ready(client, chat_id, auto_join=True):
             if not (me.status == ChatMemberStatus.ADMINISTRATOR and me.privileges and me.privileges.can_invite_users):
                 return False, "🤖 ربات هلپر در گروه عضو نیست و ربات اصلی هم دسترسی دعوت ندارد؛ دکمهٔ زیر را بزنید یا دسترسی ادمین بدهید.", True
 
-            invite_link = None
-            try:
-                invite_link = await client.export_chat_invite_link(chat_id)
-            except Exception:
-                chat_obj = await client.get_chat(chat_id)
-                invite_link = chat_obj.invite_link
-            if not invite_link:
-                return False, "🔗 امکان ساخت لینک دعوت برای ورود هلپر وجود ندارد؛ لطفاً ربات را فول‌ادمین کنید.", True
-
-            try:
-                await assistant.join_chat(invite_link)
-                await asyncio.sleep(1.5)
-            except UserAlreadyParticipant:
-                pass
-            except Exception as join_exc:
-                return False, friendly_error(join_exc, "عضویت هلپر در گروه"), True
+            joined, join_err = await join_assistant_to_chat(client, chat_id, helper_user, max_flood_sleep=10)
+            if not joined:
+                return False, join_err, True
 
             if me.privileges.can_promote_members:
                 try:
-                    await client.promote_chat_member(
-                        chat_id,
-                        helper_user.id,
-                        ChatAdministratorRights(
-                            can_manage_chat=True,
-                            can_delete_messages=True,
-                            can_manage_video_chats=True,
-                            can_invite_users=True,
-                            can_pin_messages=True,
-                        ),
-                    )
+                    await promote_helper_member(client, chat_id, helper_user.id, full=False)
                 except Exception:
                     pass
         except Exception as exc:
@@ -244,17 +349,7 @@ async def ensure_helper_ready(client, chat_id, auto_join=True):
         try:
             me = await client.get_chat_member(chat_id, "me")
             if me.status == ChatMemberStatus.ADMINISTRATOR and me.privileges and me.privileges.can_promote_members:
-                await client.promote_chat_member(
-                    chat_id,
-                    helper_user.id,
-                    ChatAdministratorRights(
-                        can_manage_chat=True,
-                        can_delete_messages=True,
-                        can_manage_video_chats=True,
-                        can_invite_users=True,
-                        can_pin_messages=True,
-                    ),
-                )
+                await promote_helper_member(client, chat_id, helper_user.id, full=False)
         except Exception:
             pass
 
