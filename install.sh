@@ -177,7 +177,7 @@ find_best_python() {
 check_js_runtime() {
     if command -v deno >/dev/null 2>&1; then
         local d_ver
-        d_ver="$(deno --version 2>/dev/null | head -n1 | awk '{print $2}')"
+        d_ver="$(deno --version 2>/dev/null | awk 'NR==1{print $2}')"
         if [ -n "$d_ver" ] && python_ver_ge "$d_ver" "2.3.0"; then
             JS_RUNTIME_INFO="deno $d_ver"
             return 0
@@ -449,7 +449,7 @@ PY
         py_ver="$(python3 -V 2>&1 | awk '{print $2}') (old)"
     fi
     if command -v ffmpeg >/dev/null 2>&1; then
-        ff_ver="$(ffmpeg -version 2>/dev/null | head -n1 | awk '{print $3}')"
+        ff_ver="$(ffmpeg -version 2>/dev/null | awk 'NR==1{print $3}')"
     fi
     if check_js_runtime; then
         js_ver="$JS_RUNTIME_INFO"
@@ -537,7 +537,7 @@ install_portable_deno() {
     "$py_cmd" -m zipfile -e "$tmp_dir/deno.zip" "$BIN_DIR"
     chmod +x "$BIN_DIR/deno"
     if "$BIN_DIR/deno" --version >/dev/null 2>&1; then
-        ok_msg "Portable Deno installed at $BIN_DIR/deno ($("$BIN_DIR/deno" --version | head -n1 | awk '{print $2}'))."
+        ok_msg "Portable Deno installed at $BIN_DIR/deno ($("$BIN_DIR/deno" --version | awk 'NR==1{print $2}'))."
         return 0
     fi
     warn_msg "Downloaded Deno binary could not run on this CPU."
@@ -739,7 +739,7 @@ install_portable_mongodb() {
     step_msg "Extracting MongoDB binaries..."
     tar -xzf "$tmp_dir/mongo.tgz" -C "$tmp_dir"
     local extracted_dir
-    extracted_dir="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d -name 'mongodb-*' | head -n1)"
+    extracted_dir="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d -name 'mongodb-*' -print -quit)"
     if [ -z "$extracted_dir" ] || [ ! -x "$extracted_dir/bin/mongod" ]; then
         err_msg "MongoDB extraction failed."
         return 1
@@ -1693,7 +1693,7 @@ PY
 
     if [ -n "$rel_body" ]; then
         printf '\n  %sRelease Notes:%s\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
-        printf '%s\n' "$rel_body" | head -n 14 | sed 's/^/    /'
+        awk 'NR<=14{print "    " $0}' <<< "$rel_body"
         printf '\n'
     fi
 
@@ -1755,7 +1755,7 @@ PY
             fi
         fi
         tar -xzf "$tmp_dir/update.tar.gz" -C "$tmp_dir"
-        extracted_dir="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+        extracted_dir="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d -print -quit)"
         if [ -z "$extracted_dir" ] || [ ! -f "$extracted_dir/main.py" ] || [ ! -d "$extracted_dir/bot" ]; then
             err_msg "Downloaded archive does not look like a valid bot release."
             if [ "$was_running" -eq 1 ]; then
