@@ -143,6 +143,7 @@ cd Telegram-Bot-Spector-Music
 ./install.sh logs       # مشاهده زنده لاگ‌ها
 ./install.sh restart    # راه‌اندازی مجدد سرویس
 ./install.sh update     # دریافت آپدیت گیتهاب و کامپایل خودکار
+./install.sh uninstall  # حذف نرم سرویس یا پاک‌سازی کامل (--purge)
 ```
 
 </details>

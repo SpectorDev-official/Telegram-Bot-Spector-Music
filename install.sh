@@ -145,16 +145,17 @@ prompt_input() {
 
 prompt_confirm() {
     local question="$1" default_ans="${2:-Y}" ans=""
-    if [ ! -t 0 ]; then
-        [[ "$default_ans" =~ ^[Yy]$ ]]
-        return
-    fi
     if [[ "$default_ans" =~ ^[Yy]$ ]]; then
         printf '  %s▸ %s [Y/n]: %s' "$C_VIOLET" "$question" "$C_RESET"
     else
         printf '  %s▸ %s [y/N]: %s' "$C_VIOLET" "$question" "$C_RESET"
     fi
-    IFS= read -r ans
+    if ! IFS= read -r ans; then
+        ans="$default_ans"
+        printf '%s\n' "$ans"
+    fi
+    ans="${ans#"${ans%%[![:space:]]*}"}"
+    ans="${ans%"${ans##*[![:space:]]}"}"
     ans="${ans:-$default_ans}"
     [[ "$ans" =~ ^[Yy]$ ]]
 }
@@ -1648,24 +1649,98 @@ full_install_flow() {
 }
 
 uninstall_bot() {
+    local purge_mode=0 assume_yes=0
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --purge|--full|--all) purge_mode=1 ;;
+            -y|--yes) assume_yes=1 ;;
+        esac
+    done
+
     print_banner
-    warn_msg "This removes the systemd unit and stops running MusicPlayerBot / local mongod processes."
-    if ! prompt_confirm "Proceed with uninstalling service & stopping processes?" "N"; then
-        return 0
+    warn_msg "Target installation: $BOT_DIR"
+    warn_msg "This stops bot/MongoDB processes and removes systemd unit '$SERVICE_NAME'."
+
+    if [ "$purge_mode" -eq 0 ] && [ "$assume_yes" -eq 0 ]; then
+        printf '\n'
+        printf '    %s1.%s Soft Uninstall  - Stop bot & remove systemd, binary, runtime cache (.bin, target)\n' "${C_CYAN}${C_BOLD}" "$C_RESET"
+        printf '                          (keeps .env, sessions/ & .mongo/ database for later reuse)\n'
+        printf '    %s2.%s Full Purge      - Delete EVERYTHING including .env, sessions, .mongo DB & %s\n' "${C_RED}${C_BOLD}" "$C_RESET" "$BOT_DIR"
+        printf '    %s0.%s Cancel\n\n' "${C_DIM}" "$C_RESET"
+
+        local uchoice=""
+        prompt_input "Select uninstall mode [1/2/0]" "0" uchoice
+        case "$uchoice" in
+            1) purge_mode=0 ;;
+            2) purge_mode=1 ;;
+            0|q|Q|cancel|"")
+                ok_msg "Uninstall cancelled."
+                return 0
+                ;;
+            *)
+                warn_msg "Invalid choice: $uchoice. Uninstall cancelled."
+                return 0
+                ;;
+        esac
     fi
-    stop_bot
-    remove_systemd_service
-    if [ -f "$MONGO_DIR/mongod.log" ]; then
-        pkill -f "$MONGO_DIR/bin/mongod" 2>/dev/null || true
+
+    if [ "$assume_yes" -eq 0 ]; then
+        if [ "$purge_mode" -eq 1 ]; then
+            if ! prompt_confirm "PERMANENTLY DELETE $BOT_DIR (config, sessions, MongoDB data & binaries)?" "N"; then
+                ok_msg "Uninstall cancelled."
+                return 0
+            fi
+        else
+            if ! prompt_confirm "Proceed with stopping service and removing runtime/binary files?" "N"; then
+                ok_msg "Uninstall cancelled."
+                return 0
+            fi
+        fi
     fi
-    if prompt_confirm "Also delete compiled Rust binary ($RUST_BIN)?" "N"; then
-        rm -f "$RUST_BIN"
+
+    if [ "$purge_mode" -eq 1 ] && has_vault_launcher && [ "$assume_yes" -eq 0 ]; then
+        warn_msg "OpenBot Vault launcher detected in $BOT_DIR."
+        if ! prompt_confirm "Are you sure you want to delete this directory too?" "N"; then
+            ok_msg "Uninstall cancelled."
+            return 0
+        fi
     fi
-    if prompt_confirm "Also delete .env and helper sessions (DESTRUCTIVE)?" "N"; then
+
+    step_msg "Stopping bot, helper and local MongoDB processes under $BOT_DIR..."
+    stop_bot || true
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -TERM -f "$MONGO_DIR/bin/mongod" 2>/dev/null || true
+        pkill -TERM -f "$BOT_DIR/main.py" 2>/dev/null || true
+        sleep 1
+        pkill -KILL -f "$MONGO_DIR/bin/mongod" 2>/dev/null || true
+        pkill -KILL -f "$BOT_DIR/main.py" 2>/dev/null || true
+    fi
+    remove_systemd_service || true
+
+    if [ "$purge_mode" -eq 1 ]; then
+        step_msg "Removing entire installation directory $BOT_DIR..."
+        local target_dir="$BOT_DIR"
+        cd "${HOME:-/tmp}" 2>/dev/null || cd /tmp
+        rm -rf "$target_dir"
+        ok_msg "Complete uninstall finished. Removed $target_dir and systemd service."
+        printf '  %sℹ%s If your terminal was inside that folder, run: %scd ~%s\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$C_RESET"
+        exit 0
+    fi
+
+    step_msg "Removing binary, runtime tools (.bin), downloads, build cache & launchers..."
+    rm -f "$RUST_BIN" "$LOG_FILE" "${LOG_FILE}.prev" "$START_RUST_SCRIPT" "$START_COMPAT_SCRIPT" \
+          "$BOT_DIR/bot.log" "$BOT_DIR/bot.log.prev"
+    rm -rf "$BIN_DIR" "$DOWNLOADS_DIR" "$RUST_APP_DIR/target" "$RUST_DIR/tgcalls/target" "$BOT_DIR/.venv" "$BOT_DIR/__pycache__"
+
+    if [ "$assume_yes" -eq 0 ] && prompt_confirm "Also delete .env, helper sessions/ and local .mongo/ database?" "N"; then
         rm -f "$ENV_FILE"
-        rm -rf "$SESSIONS_DIR"
+        rm -rf "$SESSIONS_DIR" "$MONGO_DIR"
+        ok_msg "Removed .env, sessions/ and .mongo/."
+    else
+        ok_msg "Preserved .env, sessions/ and .mongo/."
     fi
-    ok_msg "Uninstall steps completed."
+    ok_msg "Soft uninstall completed cleanly."
 }
 
 interactive_menu() {
@@ -1680,7 +1755,7 @@ interactive_menu() {
         local m4=" 4. Helper Account Login / Session Setup (--login-helper)"
         local m5=" 5. Start Bot       6. Stop Bot       7. Restart Bot"
         local m6=" 8. Live Logs       9. Pre-flight Check (--check)"
-        local m7="10. Update Source  11. Systemd Service 12. Exit"
+        local m7="10. Update Source  11. Systemd Service 12. Uninstall  0. Exit"
         box_row "$C_VIOLET" "$m1" " ${C_CYAN}${C_BOLD}1.${C_RESET} Full Install / Reinstall Bot + Configure All"
         box_row "$C_VIOLET" "$m2" " ${C_CYAN}${C_BOLD}2.${C_RESET} Build / Rebuild Release Binary (cargo build --release)"
         box_row "$C_VIOLET" "$m3" " ${C_CYAN}${C_BOLD}3.${C_RESET} Reconfigure Credentials & Database (.env)"
@@ -1688,12 +1763,12 @@ interactive_menu() {
         box_sep "$C_VIOLET"
         box_row "$C_VIOLET" "$m5" " ${C_GREEN}${C_BOLD}5.${C_RESET} Start Bot       ${C_YELLOW}${C_BOLD}6.${C_RESET} Stop Bot       ${C_BLUE}${C_BOLD}7.${C_RESET} Restart Bot"
         box_row "$C_VIOLET" "$m6" " ${C_CYAN}${C_BOLD}8.${C_RESET} Live Logs       ${C_CYAN}${C_BOLD}9.${C_RESET} Pre-flight Check (--check)"
-        box_row "$C_VIOLET" "$m7" "${C_CYAN}${C_BOLD}10.${C_RESET} Update Source  ${C_CYAN}${C_BOLD}11.${C_RESET} Systemd Service ${C_DIM}12. Exit${C_RESET}"
+        box_row "$C_VIOLET" "$m7" "${C_CYAN}${C_BOLD}10.${C_RESET} Update Source  ${C_CYAN}${C_BOLD}11.${C_RESET} Systemd Service ${C_RED}${C_BOLD}12.${C_RESET} Uninstall  ${C_DIM}0. Exit${C_RESET}"
         box_bottom "$C_VIOLET"
         printf '\n'
 
         local opt=""
-        prompt_input "Select action [1-12]" "12" opt
+        prompt_input "Select action [0-12]" "0" opt
         case "$opt" in
             1)  full_install_flow ;;
             2)  install_system_prereqs; build_rust_binary 0 ;;
@@ -1706,7 +1781,8 @@ interactive_menu() {
             9)  run_preflight_check ;;
             10) update_bot_cmd ;;
             11) manage_systemd_menu ;;
-            12|q|Q|exit|quit)
+            12) uninstall_bot ;;
+            0|13|q|Q|exit|quit)
                 ok_msg "Returned to shell. Manage anytime with: $BOT_DIR/install.sh"
                 exit 0
                 ;;
@@ -1742,7 +1818,7 @@ Commands:
   logs              Follow live bot logs
   service           Install or remove systemd unit ($SERVICE_NAME)
   update            Pull updates from GitHub & rebuild Rust binary [--check] [-y] [--force]
-  uninstall         Stop bot & remove systemd service
+  uninstall         Stop bot, remove service & clean files [--purge] [-y]
   version           Print installed bot & Rust compiler version
   -h | --help       Show this help
 EOF
@@ -1809,7 +1885,7 @@ main() {
         logs)    show_logs ;;
         service) manage_systemd_menu ;;
         update)  update_bot_cmd "$@" ;;
-        uninstall) uninstall_bot ;;
+        uninstall) uninstall_bot "$@" ;;
         version)
             printf 'MusicPlayerBot %s (Rust)\n' "$(get_local_version)"
             command -v rustc >/dev/null 2>&1 && rustc --version || true
