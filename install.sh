@@ -1,45 +1,66 @@
 #!/usr/bin/env bash
-## ================================================================== ##
-##                                                                    ##
-##                             به نام خدا                             ##
-##                                                                    ##
-##                 MUSIC PLAYER SOURCE  -  Version 1                  ##
-##                         ( First Edition )                          ##
-##                                                                    ##
-##             نویسنده        : @SeniorAlfred                         ##
-##             دیباگ و مشارکت : @devhajmeti                           ##
-##             تیم اسپکتور    : https://t.me/SpectorDev               ##
-##                                                                    ##
-## ------------------------------------------------------------------ ##
-##                                                                    ##
-##   این سورس متعلق به تیم اسپکتور و @SeniorAlfred می‌باشد.           ##
-##   فروش، کپی و انتشار بدون اجازه ممنوع است.                         ##
-##                                                                    ##
-## ================================================================== ##
-
 set -euo pipefail
 
-export LC_ALL="${LC_ALL:-C.UTF-8}" 2>/dev/null || true
+# ==============================================================================
+# SpectorDev MusicPlayerBot — Pure Rust Installer & Lifecycle Control Center
+# Supports Ubuntu, Debian, Rocky/RHEL/Alma/Fedora & Arch (x86_64 & aarch64)
+# Runtime: Rust (ferogram + tgcalls) + yt-dlp + Deno + FFmpeg + MongoDB
+# ==============================================================================
 
 REPO_SLUG="SpectorDev-official/Telegram-Bot-Spector-Music"
 REPO_URL="https://github.com/${REPO_SLUG}.git"
 RELEASES_API_URL="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
 RELEASES_WEB_URL="https://github.com/${REPO_SLUG}/releases/latest"
-RAW_INSTALL_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/install.sh"
 ARCHIVE_MAIN_URL="https://github.com/${REPO_SLUG}/archive/refs/heads/main.tar.gz"
-SERVICE_NAME="spector-musicbot"
-SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-BOT_DIR=""
-VENV_DIR=""
-BIN_DIR=""
-ENV_FILE=""
-START_SCRIPT=""
-LOG_FILE=""
-MONGO_DIR=""
-SESSIONS_DIR=""
-ASSETS_DIR=""
-DOWNLOADS_DIR=""
+SERVICE_NAME="spector-music-bot"
+MIN_RUST_MAJOR=1
+MIN_RUST_MINOR=97
 
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+else
+    SCRIPT_DIR="$(pwd)"
+fi
+
+if [ -d "$SCRIPT_DIR/rust/app" ] || [ -f "$SCRIPT_DIR/VERSION" ]; then
+    BOT_DIR="$SCRIPT_DIR"
+elif [ -d "$HOME/MusicPlayerBot/rust/app" ]; then
+    BOT_DIR="$HOME/MusicPlayerBot"
+else
+    BOT_DIR="$SCRIPT_DIR"
+fi
+
+RUST_DIR="$BOT_DIR/rust"
+RUST_APP_DIR="$RUST_DIR/app"
+RUST_BIN_DIR="$RUST_DIR/bin"
+RUST_BIN="$RUST_BIN_DIR/music-player-bot"
+RUST_CARGO_OUT="$RUST_APP_DIR/target/release/music-player-bot"
+
+BIN_DIR="$BOT_DIR/.bin"
+MONGO_DIR="$BOT_DIR/.mongo"
+DOWNLOADS_DIR="$BOT_DIR/downloads"
+SESSIONS_DIR="$BOT_DIR/sessions"
+ASSETS_DIR="$BOT_DIR/assets"
+ENV_FILE="$BOT_DIR/.env"
+START_RUST_SCRIPT="$BOT_DIR/start_bot_rust.sh"
+START_COMPAT_SCRIPT="$BOT_DIR/start_bot.sh"
+LOG_FILE="$BOT_DIR/rust_bot.log"
+SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+
+export PATH="$BIN_DIR:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+
+TMP_FILES=()
+cleanup_tmp() {
+    local f
+    for f in "${TMP_FILES[@]:-}"; do
+        [ -n "$f" ] && rm -rf "$f" 2>/dev/null || true
+    done
+}
+trap cleanup_tmp EXIT
+
+# ------------------------------------------------------------------------------
+# Terminal Colors & Clean Box Helpers (Pure Bash — Zero Python Dependency)
+# ------------------------------------------------------------------------------
 if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
     C_RESET=$'\033[0m'
     C_BOLD=$'\033[1m'
@@ -50,177 +71,131 @@ if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
     C_GREEN=$'\033[38;5;82m'
     C_YELLOW=$'\033[38;5;220m'
     C_RED=$'\033[38;5;196m'
-    C_GRAY=$'\033[38;5;244m'
+    C_WHITE=$'\033[38;5;255m'
 else
-    C_RESET="" C_BOLD="" C_DIM="" C_CYAN="" C_BLUE="" C_VIOLET="" C_GREEN="" C_YELLOW="" C_RED="" C_GRAY=""
+    C_RESET='' C_BOLD='' C_DIM='' C_CYAN='' C_BLUE='' C_VIOLET=''
+    C_GREEN='' C_YELLOW='' C_RED='' C_WHITE=''
 fi
 
-SUDO=""
-if [ "$(id -u)" -ne 0 ]; then
-    if command -v sudo >/dev/null 2>&1; then
-        SUDO="sudo"
-    fi
-fi
-
-TMP_FILES=()
-cleanup() {
-    for f in "${TMP_FILES[@]:-}"; do
-        rm -rf "$f" >/dev/null 2>&1 || true
-    done
-}
-trap cleanup EXIT
-
-clear_screen() {
-    if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
-        printf '\033[2J\033[H'
-    fi
-}
-
-box_row() {
-    local border_color="$1"
-    local plain_text="$2"
-    local styled_text="$3"
-    local inner_w=64
-    local len="${#plain_text}"
-    local pad=$((inner_w - len))
-    if [ "$pad" -lt 0 ]; then
-        pad=0
-    fi
-    local spaces
-    spaces="$(printf '%*s' "$pad" '')"
-    printf '  %s│%s %s%s %s│%s\n' "$border_color" "$C_RESET" "$styled_text" "$spaces" "$border_color" "$C_RESET"
+BOX_INNER=68
+REPEAT_CHARS() {
+    local ch="$1" n="$2" i
+    for ((i = 0; i < n; i++)); do printf '%s' "$ch"; done
 }
 
 box_top() {
-    local c="$1"
-    local title="${2:-}"
-    if [ -z "$title" ]; then
-        printf '  %s╭──────────────────────────────────────────────────────────────────╮%s\n' "$c" "$C_RESET"
-    else
-        local t=" $title "
-        local rem=$((65 - ${#t}))
-        local dashes=""
-        if [ "$rem" -gt 0 ]; then
-            printf -v dashes '%*s' "$rem" ''
-            dashes="${dashes// /─}"
-        fi
-        printf '  %s╭─%s%s╮%s\n' "$c" "$t" "$dashes" "$C_RESET"
-    fi
+    local color="$1" title="$2"
+    local tlen=${#title}
+    local pad=$((BOX_INNER - tlen - 3))
+    [ "$pad" -lt 1 ] && pad=1
+    printf '  %s┌─ %s%s %s┐%s\n' "$color" "${C_BOLD}${title}${C_RESET}$color" "" "$(REPEAT_CHARS '─' "$pad")" "$C_RESET"
+}
+
+box_row() {
+    local color="$1" plain="$2" colored="${3:-$2}"
+    local plen=${#plain}
+    local pad=$((BOX_INNER - plen - 2))
+    [ "$pad" -lt 0 ] && pad=0
+    printf '  %s│%s %s%*s %s│%s\n' "$color" "$C_RESET" "$colored" "$pad" "" "$color" "$C_RESET"
+}
+
+box_sep() {
+    local color="$1"
+    printf '  %s├%s┤%s\n' "$color" "$(REPEAT_CHARS '─' "$BOX_INNER")" "$C_RESET"
 }
 
 box_bottom() {
-    local c="$1"
-    printf '  %s╰──────────────────────────────────────────────────────────────────╯%s\n' "$c" "$C_RESET"
+    local color="$1"
+    printf '  %s└%s┘%s\n' "$color" "$(REPEAT_CHARS '─' "$BOX_INNER")" "$C_RESET"
 }
 
-print_banner() {
-    clear_screen
-    if has_rich_venv; then
-        "$VENV_DIR/bin/python" - <<'PY'
-from rich import box
-from rich.console import Console
-from rich.panel import Panel
+step_msg() { printf '  %s▸%s %s\n' "$C_CYAN" "$C_RESET" "$*"; }
+ok_msg()   { printf '  %s✔%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+warn_msg() { printf '  %s⚠%s %s\n' "$C_YELLOW" "$C_RESET" "$*"; }
+err_msg()  { printf '  %s✖%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; }
 
-Console().print(
-    Panel(
-        "[bold cyan]SpectorDev MusicPlayerBot[/]  [dim]|[/]  [bold white]Easy Server Installer[/]\n"
-        "[dim]Prerequisites  •  Config Wizard  •  Helper Login  •  Launcher[/]",
-        border_style="bright_magenta",
-        box=box.ROUNDED,
-        width=74,
-        padding=(0, 2),
-    )
-)
-PY
-        return 0
+prompt_input() {
+    local label="$1" default_val="${2:-}" out_var="$3" secret="${4:-0}" raw=""
+    if [ -n "$default_val" ]; then
+        if [ "$secret" = "1" ]; then
+            printf '  %s▸ %s [saved]: %s' "$C_VIOLET" "$label" "$C_RESET"
+        else
+            printf '  %s▸ %s [%s]: %s' "$C_VIOLET" "$label" "$default_val" "$C_RESET"
+        fi
+    else
+        printf '  %s▸ %s: %s' "$C_VIOLET" "$label" "$C_RESET"
     fi
-    box_top "${C_VIOLET}${C_BOLD}"
-    local line1="SpectorDev MusicPlayerBot  |  Easy Server Installer"
-    local styled1="${C_CYAN}${C_BOLD}SpectorDev MusicPlayerBot${C_RESET}  ${C_GRAY}|${C_RESET}  ${C_BOLD}Easy Server Installer${C_RESET}"
-    local line2="Prerequisites  •  Config Wizard  •  Helper Login  •  Launcher"
-    local styled2="${C_DIM}${line2}${C_RESET}"
-    box_row "${C_VIOLET}${C_BOLD}" "$line1" "$styled1"
-    box_row "${C_VIOLET}${C_BOLD}" "$line2" "$styled2"
-    box_bottom "${C_VIOLET}${C_BOLD}"
+    if [ "$secret" = "1" ]; then
+        IFS= read -rs raw
+        printf '\n'
+    else
+        IFS= read -r raw
+    fi
+    raw="${raw#"${raw%%[![:space:]]*}"}"
+    raw="${raw%"${raw##*[![:space:]]}"}"
+    if [ -z "$raw" ] && [ -n "$default_val" ]; then
+        raw="$default_val"
+    fi
+    printf -v "$out_var" '%s' "$raw"
+}
+
+prompt_confirm() {
+    local question="$1" default_ans="${2:-Y}" ans=""
+    if [ ! -t 0 ]; then
+        [[ "$default_ans" =~ ^[Yy]$ ]]
+        return
+    fi
+    if [[ "$default_ans" =~ ^[Yy]$ ]]; then
+        printf '  %s▸ %s [Y/n]: %s' "$C_VIOLET" "$question" "$C_RESET"
+    else
+        printf '  %s▸ %s [y/N]: %s' "$C_VIOLET" "$question" "$C_RESET"
+    fi
+    IFS= read -r ans
+    ans="${ans:-$default_ans}"
+    [[ "$ans" =~ ^[Yy]$ ]]
+}
+
+if [ "$(id -u)" -eq 0 ]; then
+    SUDO=""
+elif command -v sudo >/dev/null 2>&1; then
+    SUDO="sudo"
+else
+    SUDO=""
+fi
+
+print_banner() {
+    clear 2>/dev/null || true
+    printf '\n'
+    box_top "$C_CYAN" "SpectorDev MusicPlayerBot - Pure Rust"
+    local l1="High-Speed Native Rust Voice & Video Player"
+    local l2="ferogram MTProto  |  tgcalls WebRTC  |  Multi-Helper Panel"
+    box_row "$C_CYAN" "$l1" "${C_WHITE}${C_BOLD}${l1}${C_RESET}"
+    box_row "$C_CYAN" "$l2" "${C_DIM}${l2}${C_RESET}"
+    box_bottom "$C_CYAN"
     printf '\n'
 }
 
-step_msg() {
-    printf '  %s[•]%s %s\n' "${C_CYAN}${C_BOLD}" "${C_RESET}" "$1"
-}
-
-ok_msg() {
-    printf '  %s[✓]%s %s\n' "${C_GREEN}${C_BOLD}" "${C_RESET}" "$1"
-}
-
-warn_msg() {
-    printf '  %s[!]%s %s\n' "${C_YELLOW}${C_BOLD}" "${C_RESET}" "$1"
-}
-
-err_msg() {
-    printf '  %s[✗]%s %s\n' "${C_RED}${C_BOLD}" "${C_RESET}" "$1"
-}
-
-find_best_python() {
-    local py
-    for py in python3.13 python3.12 python3.11 python3.10 python3; do
-        if command -v "$py" >/dev/null 2>&1; then
-            if "$py" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" 2>/dev/null; then
-                command -v "$py"
-                return 0
-            fi
-        fi
-    done
-    return 1
-}
-
-check_js_runtime() {
-    if command -v deno >/dev/null 2>&1; then
-        local d_ver
-        d_ver="$(deno --version 2>/dev/null | awk 'NR==1{print $2}')"
-        if [ -n "$d_ver" ] && python_ver_ge "$d_ver" "2.3.0"; then
-            JS_RUNTIME_INFO="deno $d_ver"
-            return 0
-        fi
-    fi
-    if command -v node >/dev/null 2>&1; then
-        local n_ver
-        n_ver="$(node -v 2>/dev/null | sed 's/^v//')"
-        if [ -n "$n_ver" ] && python_ver_ge "$n_ver" "22.0.0"; then
-            JS_RUNTIME_INFO="node $n_ver"
-            return 0
-        fi
-    fi
-    JS_RUNTIME_INFO="missing"
-    return 1
-}
-
-python_ver_ge() {
-    local v1="$1"
-    local v2="$2"
-    [ "$(printf '%s\n%s\n' "$v2" "$v1" | sort -V | head -n1)" = "$v2" ]
-}
+# ------------------------------------------------------------------------------
+# OS, Arch, CPU AVX, Toolchain & Process Detection
+# ------------------------------------------------------------------------------
+OS_ID="linux"
+OS_PRETTY="Linux"
+OS_VERSION=""
+PKG_MGR=""
+ARCH="$(uname -m)"
+AVX_OK=1
+JS_RUNTIME_INFO=""
 
 detect_os() {
-    OS_ID="unknown"
-    OS_VERSION=""
-    OS_PRETTY="$(uname -s)"
     if [ -f /etc/os-release ]; then
+        # shellcheck disable=SC1091
         . /etc/os-release
-        OS_ID="${ID:-unknown}"
-        OS_VERSION="${VERSION_ID:-}"
+        OS_ID="${ID:-linux}"
         OS_PRETTY="${PRETTY_NAME:-$OS_ID}"
+        OS_VERSION="${VERSION_ID:-}"
     fi
     ARCH="$(uname -m)"
-    AVX_OK=0
-    if [ "$ARCH" = "x86_64" ] || [ "$ARCH" = "amd64" ]; then
-        if grep -qw "avx" /proc/cpuinfo 2>/dev/null; then
-            AVX_OK=1
-        fi
-    else
-        AVX_OK=1
-    fi
-    PKG_MGR="none"
+
     if command -v apt-get >/dev/null 2>&1; then
         PKG_MGR="apt"
     elif command -v dnf >/dev/null 2>&1; then
@@ -229,21 +204,109 @@ detect_os() {
         PKG_MGR="yum"
     elif command -v pacman >/dev/null 2>&1; then
         PKG_MGR="pacman"
+    else
+        PKG_MGR="unknown"
+    fi
+
+    AVX_OK=1
+    if [ "$ARCH" = "x86_64" ] || [ "$ARCH" = "amd64" ]; then
+        if ! grep -qw 'avx' /proc/cpuinfo 2>/dev/null; then
+            AVX_OK=0
+        fi
     fi
 }
 
-has_rich_venv() {
-    [ -x "$VENV_DIR/bin/python" ] && "$VENV_DIR/bin/python" -c "import rich" >/dev/null 2>&1
+has_vault_launcher() {
+    [ -f "$START_RUST_SCRIPT" ] && grep -q "agent-api-keys" "$START_RUST_SCRIPT" 2>/dev/null
+}
+
+read_env_var() {
+    local key="$1" line="" val=""
+    [ -f "$ENV_FILE" ] || return 0
+    line="$(grep -E "^(export[[:space:]]+)?${key}=" "$ENV_FILE" | tail -n 1 || true)"
+    [ -n "$line" ] || return 0
+    val="${line#*=}"
+    val="${val%$'\r'}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ "$val" =~ ^\"(.*)\"$ ]]; then
+        val="${BASH_REMATCH[1]}"
+    elif [[ "$val" =~ ^\'(.*)\'$ ]]; then
+        val="${BASH_REMATCH[1]}"
+    fi
+    printf '%s' "$val"
+}
+
+load_runtime_env() {
+    if [ -f "$ENV_FILE" ]; then
+        set -a
+        # shellcheck disable=SC1090
+        source "$ENV_FILE" || true
+        set +a
+    fi
+}
+
+get_bot_pids() {
+    pgrep -f "$RUST_BIN" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//' || true
 }
 
 is_bot_running() {
-    if pgrep -f "$BOT_DIR/main.py" >/dev/null 2>&1; then
-        return 0
-    fi
+    [ -n "$(get_bot_pids)" ] && return 0
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
         return 0
     fi
     return 1
+}
+
+is_local_mongo_uri() {
+    local uri="${1:-}"
+    [ -z "$uri" ] && return 0
+    [[ "$uri" == *"127.0.0.1"* || "$uri" == *"localhost"* ]]
+}
+
+check_local_mongo_tcp() {
+    local timeout_cmd=""
+    if command -v timeout >/dev/null 2>&1; then
+        timeout_cmd="timeout 1"
+    fi
+    $timeout_cmd bash -c 'exec 3<>/dev/tcp/127.0.0.1/27017' >/dev/null 2>&1
+}
+
+check_js_runtime() {
+    JS_RUNTIME_INFO=""
+    if command -v deno >/dev/null 2>&1; then
+        local dv
+        dv="$(deno --version 2>/dev/null | awk 'NR==1{print $2}')"
+        JS_RUNTIME_INFO="deno ${dv:-ok}"
+        return 0
+    fi
+    if command -v node >/dev/null 2>&1; then
+        local nv maj
+        nv="$(node -v 2>/dev/null | sed 's/^v//')"
+        maj="${nv%%.*}"
+        if [[ "$maj" =~ ^[0-9]+$ ]] && [ "$maj" -ge 22 ]; then
+            JS_RUNTIME_INFO="node ${nv}"
+            return 0
+        fi
+        JS_RUNTIME_INFO="node ${nv} (<22)"
+        return 1
+    fi
+    JS_RUNTIME_INFO="missing"
+    return 1
+}
+
+rust_version_ok() {
+    command -v rustc >/dev/null 2>&1 && command -v cargo >/dev/null 2>&1 || return 1
+    local raw ver major minor
+    raw="$(rustc --version 2>/dev/null | awk '{print $2}')"
+    ver="${raw%%-*}"
+    major="${ver%%.*}"
+    minor="${ver#*.}"; minor="${minor%%.*}"
+    [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] || return 1
+    if [ "$major" -gt "$MIN_RUST_MAJOR" ]; then
+        return 0
+    fi
+    [ "$major" -eq "$MIN_RUST_MAJOR" ] && [ "$minor" -ge "$MIN_RUST_MINOR" ]
 }
 
 get_local_version() {
@@ -256,239 +319,107 @@ get_local_version() {
         fi
     fi
     if [ -d "$BOT_DIR/.git" ] && command -v git >/dev/null 2>&1; then
-        local tag
+        local tag sha
         tag="$(git -C "$BOT_DIR" describe --tags --abbrev=0 2>/dev/null || true)"
-        if [ -n "$tag" ]; then
-            printf '%s' "$tag"
-            return 0
-        fi
-        local sha
+        [ -n "$tag" ] && { printf '%s' "$tag"; return 0; }
         sha="$(git -C "$BOT_DIR" rev-parse --short HEAD 2>/dev/null || true)"
-        if [ -n "$sha" ]; then
-            printf '%s' "$sha"
-            return 0
-        fi
+        [ -n "$sha" ] && { printf '%s' "$sha"; return 0; }
     fi
-    printf 'v1.0.0'
+    printf 'v2.0.0-rust'
 }
 
-fetch_latest_release_json() {
-    local timeout_sec="${1:-4}"
-    local py_cmd=""
-    if [ -x "$VENV_DIR/bin/python" ]; then
-        py_cmd="$VENV_DIR/bin/python"
+json_extract_field() {
+    local json_str="$1" field="$2"
+    if command -v jq >/dev/null 2>&1; then
+        printf '%s' "$json_str" | jq -r ".${field} // empty" 2>/dev/null || true
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get(sys.argv[1],""))' "$field" <<<"$json_str" 2>/dev/null || true
     else
-        py_cmd="$(find_best_python || command -v python3 || true)"
-    fi
-    if [ -n "$py_cmd" ]; then
-        "$py_cmd" - "$RELEASES_API_URL" "$RELEASES_WEB_URL" "$REPO_SLUG" "$timeout_sec" <<'PY' 2>/dev/null || true
-import json, sys, urllib.request
-
-api_url, web_url, slug, timeout_s = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
-out = {"tag": "", "name": "", "tarball_url": "", "html_url": "", "body": ""}
-try:
-    req = urllib.request.Request(api_url, headers={"Accept": "application/vnd.github+json", "User-Agent": "SpectorMusicBot-Updater"})
-    with urllib.request.urlopen(req, timeout=timeout_s) as r:
-        data = json.loads(r.read().decode("utf-8", errors="ignore"))
-        tag = str(data.get("tag_name") or "").strip()
-        if tag:
-            out["tag"] = tag
-            out["name"] = str(data.get("name") or tag).strip()
-            out["tarball_url"] = f"https://github.com/{slug}/archive/refs/tags/{tag}.tar.gz"
-            out["html_url"] = str(data.get("html_url") or f"https://github.com/{slug}/releases/tag/{tag}").strip()
-            out["body"] = str(data.get("body") or "").strip()
-except Exception:
-    pass
-
-if not out["tag"]:
-    try:
-        req = urllib.request.Request(web_url, headers={"User-Agent": "SpectorMusicBot-Updater"})
-        with urllib.request.urlopen(req, timeout=timeout_s) as r:
-            final_url = r.geturl()
-            if "/releases/tag/" in final_url:
-                tag = final_url.rsplit("/releases/tag/", 1)[-1].split("?", 1)[0].strip("/")
-                if tag:
-                    out["tag"] = tag
-                    out["name"] = tag
-                    out["tarball_url"] = f"https://github.com/{slug}/archive/refs/tags/{tag}.tar.gz"
-                    out["html_url"] = final_url
-    except Exception:
-        pass
-
-print(json.dumps(out, ensure_ascii=False))
-PY
+        printf '%s' "$json_str" | sed -n "s/.*\"${field}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1
     fi
 }
 
 print_sys_info() {
-    local local_ver
-    local_ver="$(get_local_version)"
-    if has_rich_venv; then
-        "$VENV_DIR/bin/python" - "$BOT_DIR" "$SERVICE_NAME" "$local_ver" <<'PY'
-import os, platform, shutil, subprocess, sys
-from pathlib import Path
-from rich import box
-from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
-
-bot_dir = Path(sys.argv[1])
-service_name = sys.argv[2]
-local_ver = sys.argv[3]
-console = Console()
-
-os_pretty = platform.system()
-if Path("/etc/os-release").exists():
-    for line in Path("/etc/os-release").read_text(errors="ignore").splitlines():
-        if line.startswith("PRETTY_NAME="):
-            os_pretty = line.split("=", 1)[1].strip().strip('"')
-            break
-arch = platform.machine()
-
-py_ver = platform.python_version()
-
-ff_ver = "[red]FFmpeg missing[/]"
-if shutil.which("ffmpeg"):
-    try:
-        out = subprocess.check_output(["ffmpeg", "-version"], stderr=subprocess.STDOUT, text=True)
-        raw_ff = out.splitlines()[0].split()[2].split("-")[0]
-        ff_ver = f"[green]FFmpeg {raw_ff}[/]"
-    except Exception:
-        ff_ver = "[green]FFmpeg ok[/]"
-
-js_rt = "[yellow]JS missing[/]"
-if shutil.which("deno"):
-    try:
-        dv = subprocess.check_output(["deno", "--version"], text=True).splitlines()[0].split()[1]
-        js_rt = f"[green]deno {dv}[/]"
-    except Exception:
-        js_rt = "[green]deno[/]"
-elif shutil.which("node"):
-    try:
-        nv = subprocess.check_output(["node", "-v"], text=True).strip().lstrip("v")
-        maj = int(nv.split(".")[0])
-        js_rt = f"[green]node {nv}[/]" if maj >= 22 else f"[yellow]node {nv} (<22)[/]"
-    except Exception:
-        pass
-
-mongo_uri_env = ""
-if (bot_dir / ".env").exists():
-    for ln in (bot_dir / ".env").read_text(errors="ignore").splitlines():
-        if ln.startswith("MONGO_DB_URI="):
-            mongo_uri_env = ln.split("=", 1)[1].strip().strip("'\"")
-            break
-
-mongo_state = "[yellow]not installed[/]"
-if mongo_uri_env and "127.0.0.1" not in mongo_uri_env and "localhost" not in mongo_uri_env:
-    mongo_state = "[green]remote URI (.env)[/]"
-else:
-    try:
-        import pymongo
-        pymongo.MongoClient("mongodb://127.0.0.1:27017", serverSelectionTimeoutMS=700).admin.command("ping")
-        mongo_state = "[bold green]running (127.0.0.1:27017)[/]"
-    except Exception:
-        if (bot_dir / ".mongo/bin/mongod").exists() or shutil.which("mongod"):
-            mongo_state = "[cyan]installed (stopped)[/]"
-
-env_state = "[yellow]not configured[/]"
-if (bot_dir / ".env").exists():
-    env_state = "[green].env ready[/]"
-elif (bot_dir / "start_bot.sh").exists():
-    env_state = "[green]start_bot.sh ready[/]"
-
-sess_state = "[yellow]no helper session[/]"
-if (bot_dir / "sessions/HelperSession.session").exists():
-    sess_state = "[green]HelperSession.session[/]"
-elif (bot_dir / ".env").exists():
-    env_txt = (bot_dir / ".env").read_text(errors="ignore")
-    for ln in env_txt.splitlines():
-        if ln.startswith("SESSION_STRING=") and ln.split("=", 1)[1].strip().strip("'\""):
-            sess_state = "[green]SESSION_STRING (.env)[/]"
-            break
-
-svc_state = "[yellow]stopped[/]"
-try:
-    pids = subprocess.check_output(["pgrep", "-f", str(bot_dir / "main.py")], text=True).strip().splitlines()
-    if pids:
-        svc_state = f"[bold green]running (PID {', '.join(pids)})[/]"
-except Exception:
-    pass
-if svc_state == "[yellow]stopped[/]" and shutil.which("systemctl"):
-    rc = subprocess.call(["systemctl", "is-active", "--quiet", service_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if rc == 0:
-        svc_state = f"[bold green]active ({service_name})[/]"
-
-tbl = Table(title="[bold blue]System Status[/]", box=box.ROUNDED, border_style="bright_blue", width=74, show_header=False, padding=(0, 1))
-tbl.add_column("Field", style="bold cyan", width=15, no_wrap=True)
-tbl.add_column("Details", no_wrap=False)
-tbl.add_row("OS / Arch", f"{os_pretty} ({arch})")
-tbl.add_row("Version", f"[bold white]{local_ver}[/]")
-tbl.add_row("Toolchain", f"[green]Python {py_ver}[/]  •  {ff_ver}  •  {js_rt}")
-tbl.add_row("Database", mongo_state)
-tbl.add_row("Config", f"{env_state}  •  {sess_state}")
-tbl.add_row("Bot Status", svc_state)
-console.print(tbl)
-console.print()
-PY
-        return 0
-    fi
-
     detect_os
-    local py_ver="missing"
-    local ff_ver="missing"
-    local js_ver="missing"
-    local mongo_state="not installed"
-    local env_state="not configured"
-    local svc_state="stopped"
-    local svc_color="${C_YELLOW}"
+    local local_ver rust_ver="missing" ff_ver="missing" ytdlp_ver="missing"
+    local js_ver="missing" mongo_state="not installed" cfg_state="unconfigured"
+    local bin_state="missing" svc_state="stopped"
 
-    local best_py
-    if best_py="$(find_best_python)"; then
-        py_ver="$("$best_py" -V 2>&1 | awk '{print $2}')"
-    elif command -v python3 >/dev/null 2>&1; then
-        py_ver="$(python3 -V 2>&1 | awk '{print $2}') (old)"
+    local_ver="$(get_local_version)"
+    if command -v rustc >/dev/null 2>&1; then
+        rust_ver="$(rustc --version 2>/dev/null | awk '{print $2}')"
     fi
     if command -v ffmpeg >/dev/null 2>&1; then
-        ff_ver="$(ffmpeg -version 2>/dev/null | awk 'NR==1{print $3}')"
+        ff_ver="$(ffmpeg -version 2>/dev/null | awk 'NR==1{print $3}' | cut -d'-' -f1)"
+    fi
+    if command -v yt-dlp >/dev/null 2>&1; then
+        ytdlp_ver="$(yt-dlp --version 2>/dev/null | head -n 1)"
     fi
     if check_js_runtime; then
         js_ver="$JS_RUNTIME_INFO"
     fi
-    if [ -x "$MONGO_DIR/bin/mongod" ] || command -v mongod >/dev/null 2>&1; then
-        mongo_state="installed"
+
+    local mongo_uri_env
+    mongo_uri_env="$(read_env_var "MONGO_DB_URI")"
+    if [ -n "$mongo_uri_env" ] && ! is_local_mongo_uri "$mongo_uri_env"; then
+        mongo_state="remote URI (.env)"
+    elif check_local_mongo_tcp; then
+        mongo_state="running (127.0.0.1:27017)"
+    elif [ -x "$MONGO_DIR/bin/mongod" ] || command -v mongod >/dev/null 2>&1; then
+        mongo_state="installed (stopped)"
     fi
-    if [ -f "$ENV_FILE" ] || [ -f "$START_SCRIPT" ]; then
-        env_state="configured"
+
+    if has_vault_launcher; then
+        cfg_state="OpenBot Vault"
+    elif [ -f "$ENV_FILE" ]; then
+        cfg_state=".env ready"
     fi
-    if pgrep -f "$BOT_DIR/main.py" >/dev/null 2>&1; then
-        svc_state="running"
-        svc_color="${C_GREEN}"
+    if [ -f "$SESSIONS_DIR/HelperSession.ferogram.session" ] || [ -f "$SESSIONS_DIR/HelperSession.session" ]; then
+        cfg_state="${cfg_state} + session"
+    fi
+
+    if [ -x "$RUST_BIN" ]; then
+        bin_state="ready ($(du -h "$RUST_BIN" 2>/dev/null | awk '{print $1}'))"
+    fi
+
+    local pids
+    pids="$(get_bot_pids)"
+    local bot_color="$C_YELLOW"
+    if [ -n "$pids" ]; then
+        svc_state="running (PID $pids)"
+        bot_color="$C_GREEN"
     elif command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
-        svc_state="running (systemd)"
-        svc_color="${C_GREEN}"
+        svc_state="active (systemd)"
+        bot_color="$C_GREEN"
     fi
 
-    local os_str="${OS_PRETTY:0:32} ($ARCH)"
-    local r1="OS / Arch : $os_str"
-    local r2="Version   : $local_ver"
-    local r3="Python    : $(printf '%-17s' "$py_ver") FFmpeg  : $ff_ver"
-    local r4="JS Runtime: $(printf '%-17s' "$js_ver") MongoDB : $mongo_state"
-    local r5="Config    : $(printf '%-17s' "$env_state") Bot     : $svc_state"
-    local s5="Config    : $(printf '%-17s' "$env_state") Bot     : ${svc_color}${svc_state}${C_RESET}"
+    local r1="OS / Arch : ${OS_PRETTY:0:46} (${ARCH})"
+    local r2="Version   : $(printf '%-16s' "$local_ver") Rust Bin : $bin_state"
+    local r3="Rustc     : $(printf '%-16s' "$rust_ver") FFmpeg   : $ff_ver"
+    local r4="yt-dlp    : $(printf '%-16s' "$ytdlp_ver") JS       : $js_ver"
+    local r5="MongoDB   : $mongo_state"
+    local r6="Config    : $cfg_state"
+    local r7="Bot       : $svc_state"
+    local c7="Bot       : ${bot_color}${svc_state}${C_RESET}"
 
-    box_top "${C_BLUE}" "System Status"
-    box_row "${C_BLUE}" "$r1" "$r1"
-    box_row "${C_BLUE}" "$r2" "$r2"
-    box_row "${C_BLUE}" "$r3" "$r3"
-    box_row "${C_BLUE}" "$r4" "$r4"
-    box_row "${C_BLUE}" "$r5" "$s5"
-    box_bottom "${C_BLUE}"
+    box_top "$C_BLUE" "System & Rust Runtime Status"
+    box_row "$C_BLUE" "$r1" "$r1"
+    box_row "$C_BLUE" "$r2" "$r2"
+    box_row "$C_BLUE" "$r3" "$r3"
+    box_row "$C_BLUE" "$r4" "$r4"
+    box_row "$C_BLUE" "$r5" "$r5"
+    box_row "$C_BLUE" "$r6" "$r6"
+    box_row "$C_BLUE" "$r7" "$c7"
+    box_bottom "$C_BLUE"
     printf '\n'
 }
 
+# ------------------------------------------------------------------------------
+# System Packages, Rust Toolchain, Standalone yt-dlp, Deno & FFmpeg Assets
+# ------------------------------------------------------------------------------
 run_pkg_install() {
     if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO" ]; then
-        err_msg "Root or sudo privileges are required to install system packages: $*"
+        err_msg "Root or sudo privileges are required to install OS packages: $*"
         return 1
     fi
     case "$PKG_MGR" in
@@ -506,10 +437,111 @@ run_pkg_install() {
             $SUDO pacman -Sy --noconfirm --needed "$@"
             ;;
         *)
-            err_msg "Unsupported package manager. Please install manually: $*"
+            err_msg "Unsupported package manager. Install manually: $*"
             return 1
             ;;
     esac
+}
+
+install_system_prereqs() {
+    detect_os
+    printf '\n  %s[Step 1/5] Installing System & Native Build Prerequisites%s\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
+
+    local need_install=0
+    local cmd
+    for cmd in ffmpeg ffprobe curl tar gzip unzip xz cc cmake pkg-config git perl; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            need_install=1
+            break
+        fi
+    done
+
+    if [ "$PKG_MGR" = "apt" ] && command -v dpkg >/dev/null 2>&1; then
+        local pkg
+        for pkg in libssl-dev libopus-dev zlib1g-dev clang; do
+            if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+                need_install=1
+                break
+            fi
+        done
+    fi
+
+    if [ "$need_install" -eq 1 ]; then
+        step_msg "Installing OS build & media packages via $PKG_MGR..."
+        case "$PKG_MGR" in
+            apt)
+                run_pkg_install build-essential pkg-config cmake clang perl git \
+                    libssl-dev libopus-dev zlib1g-dev ffmpeg curl tar gzip xz-utils unzip ca-certificates
+                ;;
+            dnf|yum)
+                $SUDO "$PKG_MGR" install -y -q epel-release || true
+                $SUDO "$PKG_MGR" install -y -q gcc gcc-c++ make pkgconfig cmake clang perl git \
+                    openssl-devel opus-devel zlib-devel curl tar gzip xz unzip ca-certificates
+                if ! command -v ffmpeg >/dev/null 2>&1; then
+                    $SUDO "$PKG_MGR" install -y -q ffmpeg || $SUDO "$PKG_MGR" install -y -q ffmpeg-free || true
+                fi
+                ;;
+            pacman)
+                run_pkg_install base-devel pkgconf cmake clang perl git openssl opus zlib \
+                    ffmpeg curl tar gzip xz unzip ca-certificates
+                ;;
+            *)
+                err_msg "Unsupported package manager. Install cc, cmake, pkg-config, clang, openssl-dev, opus-dev, ffmpeg, curl, tar, unzip, xz manually."
+                exit 1
+                ;;
+        esac
+    else
+        ok_msg "Core OS toolchain and media packages are already installed."
+    fi
+
+    local req
+    for req in ffmpeg ffprobe curl tar; do
+        if ! command -v "$req" >/dev/null 2>&1; then
+            err_msg "Required tool '$req' is still missing after OS package installation."
+            exit 1
+        fi
+    done
+
+    install_standalone_ytdlp
+    if ! check_js_runtime; then
+        install_portable_deno || warn_msg "Deno JS runtime unavailable; some YouTube streams may fail."
+    else
+        ok_msg "JS runtime ready ($JS_RUNTIME_INFO)."
+    fi
+    ensure_silence_asset
+}
+
+install_standalone_ytdlp() {
+    mkdir -p "$BIN_DIR"
+    if [ -x "$BIN_DIR/yt-dlp" ] && "$BIN_DIR/yt-dlp" --version >/dev/null 2>&1; then
+        ok_msg "Standalone yt-dlp ready at $BIN_DIR/yt-dlp ($("$BIN_DIR/yt-dlp" --version | head -n 1))."
+        return 0
+    fi
+    if command -v yt-dlp >/dev/null 2>&1 && yt-dlp --version >/dev/null 2>&1; then
+        ok_msg "System yt-dlp ready ($(command -v yt-dlp) $(yt-dlp --version | head -n 1))."
+        return 0
+    fi
+
+    local asset_name=""
+    case "$ARCH" in
+        x86_64|amd64) asset_name="yt-dlp_linux" ;;
+        aarch64|arm64) asset_name="yt-dlp_linux_aarch64" ;;
+        *) asset_name="yt-dlp" ;;
+    esac
+
+    local url="https://github.com/yt-dlp/yt-dlp/releases/latest/download/${asset_name}"
+    step_msg "Downloading standalone $asset_name to $BIN_DIR/yt-dlp..."
+    if curl -fL --progress-bar "$url" -o "$BIN_DIR/yt-dlp.tmp"; then
+        mv -f "$BIN_DIR/yt-dlp.tmp" "$BIN_DIR/yt-dlp"
+        chmod +x "$BIN_DIR/yt-dlp"
+        if "$BIN_DIR/yt-dlp" --version >/dev/null 2>&1; then
+            ok_msg "Standalone yt-dlp installed ($("$BIN_DIR/yt-dlp" --version | head -n 1))."
+            return 0
+        fi
+    fi
+    rm -f "$BIN_DIR/yt-dlp.tmp" "$BIN_DIR/yt-dlp"
+    warn_msg "Failed to install standalone yt-dlp; YouTube/SoundCloud downloads may fail."
+    return 1
 }
 
 install_portable_deno() {
@@ -518,161 +550,123 @@ install_portable_deno() {
         x86_64|amd64) d_arch="x86_64-unknown-linux-gnu" ;;
         aarch64|arm64) d_arch="aarch64-unknown-linux-gnu" ;;
         *)
-            warn_msg "No portable Deno release for '$ARCH'; skipping JS runtime download."
+            warn_msg "No portable Deno archive for '$ARCH'; skipping."
             return 1
             ;;
     esac
 
-    local py_cmd="$1"
     local url="https://github.com/denoland/deno/releases/latest/download/deno-${d_arch}.zip"
     local tmp_dir
     tmp_dir="$(mktemp -d)"
     TMP_FILES+=("$tmp_dir")
     step_msg "Installing portable Deno JS runtime for yt-dlp ($d_arch)..."
     if ! curl -fL --progress-bar "$url" -o "$tmp_dir/deno.zip"; then
-        warn_msg "Failed to download Deno from GitHub."
+        warn_msg "Failed to download Deno."
         return 1
     fi
     mkdir -p "$BIN_DIR"
-    "$py_cmd" -m zipfile -e "$tmp_dir/deno.zip" "$BIN_DIR"
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -oq "$tmp_dir/deno.zip" -d "$BIN_DIR"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -m zipfile -e "$tmp_dir/deno.zip" "$BIN_DIR"
+    else
+        warn_msg "Neither unzip nor python3 available to extract deno.zip."
+        return 1
+    fi
     chmod +x "$BIN_DIR/deno"
     if "$BIN_DIR/deno" --version >/dev/null 2>&1; then
         ok_msg "Portable Deno installed at $BIN_DIR/deno ($("$BIN_DIR/deno" --version | awk 'NR==1{print $2}'))."
         return 0
     fi
-    warn_msg "Downloaded Deno binary could not run on this CPU."
     rm -f "$BIN_DIR/deno"
+    warn_msg "Downloaded Deno binary could not run on this CPU."
     return 1
 }
 
 ensure_silence_asset() {
-    mkdir -p "$DOWNLOADS_DIR" "$SESSIONS_DIR" "$ASSETS_DIR"
+    mkdir -p "$DOWNLOADS_DIR" "$SESSIONS_DIR" "$ASSETS_DIR" "$RUST_BIN_DIR" "$BIN_DIR"
+    chmod 700 "$SESSIONS_DIR" 2>/dev/null || true
     if [ ! -f "$ASSETS_DIR/silence.mp3" ] && command -v ffmpeg >/dev/null 2>&1; then
-        step_msg "Generating missing assets/silence.mp3..."
+        step_msg "Generating assets/silence.mp3..."
         ffmpeg -y -loglevel error -f lavfi -i anullsrc=r=48000:cl=stereo -t 1 -q:a 9 -acodec libmp3lame "$ASSETS_DIR/silence.mp3"
         ok_msg "Generated assets/silence.mp3."
     fi
 }
 
-install_system_prereqs() {
-    detect_os
-    printf '\n  %s[Step 1/4] Checking & Installing System Prerequisites%s\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
+install_or_update_rust() {
+    printf '\n  %s[Step 2/5] Checking Rust Toolchain & Building Native Binary%s\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
 
-    local py_bin=""
-    py_bin="$(find_best_python || true)"
+    if [ -f "$HOME/.cargo/env" ]; then
+        # shellcheck disable=SC1091
+        source "$HOME/.cargo/env" || true
+    fi
 
-    local missing_cmds=()
-    for cmd in ffmpeg ffprobe curl tar gzip xz gcc; do
-        if ! command -v "$cmd" >/dev/null 2>&1; then
-            missing_cmds+=("$cmd")
-        fi
-    done
-
-    local need_py_pkgs=0
-    if [ -z "$py_bin" ]; then
-        need_py_pkgs=1
-    else
-        if ! "$py_bin" -m venv --help >/dev/null 2>&1 || ! "$py_bin" -c "import sysconfig, os; raise SystemExit(0 if os.path.isfile(os.path.join(sysconfig.get_path('include') or '', 'Python.h')) else 1)" 2>/dev/null; then
-            need_py_pkgs=1
+    if ! rust_version_ok; then
+        if command -v rustup >/dev/null 2>&1; then
+            step_msg "Updating Rust toolchain to stable (>= ${MIN_RUST_MAJOR}.${MIN_RUST_MINOR})..."
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+        else
+            step_msg "Installing Rust toolchain via rustup..."
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+            # shellcheck disable=SC1091
+            [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env" || true
         fi
     fi
 
-    if [ "${#missing_cmds[@]}" -gt 0 ] || [ "$need_py_pkgs" -eq 1 ]; then
-        step_msg "Installing missing OS packages via $PKG_MGR..."
-        case "$PKG_MGR" in
-            apt)
-                run_pkg_install python3 python3-venv python3-pip python3-dev build-essential ffmpeg curl tar gzip xz-utils ca-certificates
-                ;;
-            dnf|yum)
-                $SUDO "$PKG_MGR" install -y -q epel-release || true
-                if [ -z "$py_bin" ]; then
-                    $SUDO "$PKG_MGR" install -y -q python3.11 python3.11-pip python3.11-devel || $SUDO "$PKG_MGR" install -y -q python3 python3-pip python3-devel
-                else
-                    $SUDO "$PKG_MGR" install -y -q python3 python3-pip python3-devel || true
-                fi
-                $SUDO "$PKG_MGR" install -y -q gcc make curl tar gzip xz ca-certificates
-                if ! command -v ffmpeg >/dev/null 2>&1; then
-                    $SUDO "$PKG_MGR" install -y -q ffmpeg || $SUDO "$PKG_MGR" install -y -q ffmpeg-free || true
-                fi
-                ;;
-            pacman)
-                run_pkg_install python python-pip base-devel ffmpeg curl tar gzip xz ca-certificates
-                ;;
-            *)
-                err_msg "Unsupported package manager. Install python3 (>=3.10), python3-venv, python3-dev, gcc, ffmpeg, curl, tar, xz manually."
-                exit 1
-                ;;
-        esac
-    else
-        ok_msg "Core OS packages (Python >= 3.10, venv, Python.h, gcc, FFmpeg, curl, tar) are ready."
-    fi
-
-    py_bin="$(find_best_python || true)"
-    if [ -z "$py_bin" ]; then
-        err_msg "Python >= 3.10 is required by kurigram and py-tgcalls, but no compatible python3 binary was found."
+    if ! rust_version_ok; then
+        err_msg "Rust >= ${MIN_RUST_MAJOR}.${MIN_RUST_MINOR} (edition 2024) is required. Found: $(rustc --version 2>/dev/null || echo 'none')."
         exit 1
     fi
-    PYTHON_BIN="$py_bin"
-
-    for req in ffmpeg ffprobe curl tar; do
-        if ! command -v "$req" >/dev/null 2>&1; then
-            err_msg "Required command '$req' is missing after package installation."
-            exit 1
-        fi
-    done
-
-    if ! check_js_runtime; then
-        install_portable_deno "$PYTHON_BIN" || warn_msg "JS runtime unavailable; some YouTube streams may fail."
-    else
-        ok_msg "yt-dlp JS runtime ready ($JS_RUNTIME_INFO)."
-    fi
-
-    ensure_silence_asset
+    ok_msg "Rust toolchain ready ($(rustc --version | awk '{print $2}'))."
 }
 
-setup_python_venv() {
-    printf '\n  %s[Step 2/4] Setting Up Python Virtual Environment & Libraries%s\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
-    local py_bin="${PYTHON_BIN:-}"
-    if [ -z "$py_bin" ]; then
-        py_bin="$(find_best_python || true)"
+build_rust_binary() {
+    local skip_if_present="${1:-0}"
+    if [ "$skip_if_present" -eq 1 ] && [ -x "$RUST_BIN" ]; then
+        ok_msg "Using existing Rust binary at $RUST_BIN."
+        return 0
     fi
-    if [ -z "$py_bin" ]; then
-        err_msg "Python >= 3.10 not found."
+    if [ ! -f "$RUST_APP_DIR/Cargo.toml" ]; then
+        if [ -x "$RUST_BIN" ]; then
+            ok_msg "Prebuilt Rust binary present at $RUST_BIN."
+            return 0
+        fi
+        err_msg "Rust source not found at $RUST_APP_DIR/Cargo.toml and no binary at $RUST_BIN."
         exit 1
     fi
 
-    if [ -x "$VENV_DIR/bin/python" ]; then
-        if ! "$VENV_DIR/bin/python" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" 2>/dev/null || [ ! -x "$VENV_DIR/bin/pip" ]; then
-            warn_msg "Recreating incomplete or outdated .venv..."
-            rm -rf "$VENV_DIR"
-        fi
+    install_or_update_rust
+    mkdir -p "$RUST_BIN_DIR"
+    step_msg "Compiling Rust release binary (first build takes several minutes)..."
+    local cargo_args=(build --release)
+    if [ -f "$RUST_APP_DIR/Cargo.lock" ]; then
+        cargo_args=(build --release --locked)
     fi
 
-    if [ ! -x "$VENV_DIR/bin/python" ]; then
-        step_msg "Creating virtual environment in .venv ($($py_bin -V 2>&1))..."
-        "$py_bin" -m venv "$VENV_DIR"
-    else
-        ok_msg "Existing .venv detected ($("$VENV_DIR/bin/python" -V 2>&1))."
-    fi
-
-    step_msg "Upgrading pip, setuptools & wheel..."
-    "$VENV_DIR/bin/python" -m pip install -q --upgrade pip setuptools wheel
-
-    if [ -f "$BOT_DIR/requirements.txt" ]; then
-        step_msg "Installing bot dependencies from requirements.txt..."
-        if ! "$VENV_DIR/bin/pip" install --disable-pip-version-check -r "$BOT_DIR/requirements.txt"; then
-            err_msg "Failed to install requirements.txt dependencies."
+    if ! (cd "$RUST_APP_DIR" && cargo "${cargo_args[@]}"); then
+        if [ -f "$RUST_APP_DIR/Cargo.lock" ]; then
+            warn_msg "--locked build failed; retrying unlocked release build..."
+            (cd "$RUST_APP_DIR" && cargo build --release)
+        else
+            err_msg "Cargo release build failed."
             exit 1
         fi
     fi
 
-    step_msg "Ensuring TUI library (rich) is installed..."
-    "$VENV_DIR/bin/pip" install -q --disable-pip-version-check "rich>=13.7.0"
-
-    "$VENV_DIR/bin/python" -c "import pyrogram, pytgcalls, pymongo, yt_dlp, aiohttp, pytz, rich"
-    ok_msg "All Python libraries verified."
+    if [ ! -x "$RUST_CARGO_OUT" ]; then
+        err_msg "Expected release binary missing at $RUST_CARGO_OUT."
+        exit 1
+    fi
+    cp -f "$RUST_CARGO_OUT" "${RUST_BIN}.tmp"
+    chmod 755 "${RUST_BIN}.tmp"
+    mv -f "${RUST_BIN}.tmp" "$RUST_BIN"
+    ok_msg "Compiled & installed binary: $RUST_BIN ($(du -h "$RUST_BIN" | awk '{print $1}'))"
 }
 
+# ------------------------------------------------------------------------------
+# Portable MongoDB Setup (AVX & non-AVX)
+# ------------------------------------------------------------------------------
 install_portable_mongodb() {
     detect_os
     if [ -x "$MONGO_DIR/bin/mongod" ] && "$MONGO_DIR/bin/mongod" --version >/dev/null 2>&1; then
@@ -680,8 +674,7 @@ install_portable_mongodb() {
         return 0
     fi
 
-    local candidates=()
-    local mongo_ver="8.0.4"
+    local candidates=() mongo_ver="8.0.4"
     if [ "$ARCH" = "x86_64" ] || [ "$ARCH" = "amd64" ]; then
         ARCH="x86_64"
         if [ "$AVX_OK" -eq 0 ]; then
@@ -699,12 +692,8 @@ install_portable_mongodb() {
                         candidates=("ubuntu2204" "ubuntu2004" "debian12")
                     fi
                     ;;
-                debian)
-                    candidates=("debian12" "ubuntu2404" "ubuntu2204")
-                    ;;
-                *)
-                    candidates=("debian12" "ubuntu2404" "ubuntu2204")
-                    ;;
+                debian) candidates=("debian12" "ubuntu2404" "ubuntu2204") ;;
+                *)      candidates=("debian12" "ubuntu2404" "ubuntu2204") ;;
             esac
         fi
     elif [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
@@ -715,10 +704,9 @@ install_portable_mongodb() {
         return 1
     fi
 
-    local chosen_url=""
+    local chosen_url="" distro_tag url code
     for distro_tag in "${candidates[@]}"; do
-        local url="https://fastdl.mongodb.org/linux/mongodb-linux-${ARCH}-${distro_tag}-${mongo_ver}.tgz"
-        local code
+        url="https://fastdl.mongodb.org/linux/mongodb-linux-${ARCH}-${distro_tag}-${mongo_ver}.tgz"
         code="$(curl -sIo /dev/null -w "%{http_code}" "$url" || true)"
         if [ "$code" = "200" ]; then
             chosen_url="$url"
@@ -731,14 +719,13 @@ install_portable_mongodb() {
         return 1
     fi
 
-    local tmp_dir
+    local tmp_dir extracted_dir
     tmp_dir="$(mktemp -d)"
     TMP_FILES+=("$tmp_dir")
     step_msg "Downloading portable MongoDB $mongo_ver ($ARCH)..."
     curl -fL --progress-bar "$chosen_url" -o "$tmp_dir/mongo.tgz"
     step_msg "Extracting MongoDB binaries..."
     tar -xzf "$tmp_dir/mongo.tgz" -C "$tmp_dir"
-    local extracted_dir
     extracted_dir="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d -name 'mongodb-*' -print -quit)"
     if [ -z "$extracted_dir" ] || [ ! -x "$extracted_dir/bin/mongod" ]; then
         err_msg "MongoDB extraction failed."
@@ -755,8 +742,8 @@ install_portable_mongodb() {
 }
 
 ensure_local_mongo_running() {
-    if "$VENV_DIR/bin/python" -c "import pymongo; pymongo.MongoClient('mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=1500).admin.command('ping')" >/dev/null 2>&1; then
-        ok_msg "Local MongoDB is already responding on 127.0.0.1:27017."
+    if check_local_mongo_tcp; then
+        ok_msg "Local MongoDB is responding on 127.0.0.1:27017."
         return 0
     fi
 
@@ -772,293 +759,89 @@ ensure_local_mongo_running() {
 
     mkdir -p "$MONGO_DIR/data"
     step_msg "Starting local MongoDB daemon..."
-    setsid "$mongod_bin" \
+    setsid -f "$mongod_bin" \
         --dbpath "$MONGO_DIR/data" \
         --bind_ip 127.0.0.1 \
         --port 27017 \
-        --logpath "$MONGO_DIR/mongod.log" </dev/null >/dev/null 2>&1 &
+        --logpath "$MONGO_DIR/mongod.log" </dev/null >/dev/null 2>&1
 
-    for _ in $(seq 1 30); do
-        if "$VENV_DIR/bin/python" -c "import pymongo; pymongo.MongoClient('mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=1000).admin.command('ping')" >/dev/null 2>&1; then
-            ok_msg "Local MongoDB started and healthy."
+    local i
+    for i in $(seq 1 30); do
+        if check_local_mongo_tcp; then
+            ok_msg "Local MongoDB started and listening on 127.0.0.1:27017."
             return 0
         fi
         sleep 0.5
     done
+
     err_msg "MongoDB failed to start on 127.0.0.1:27017. Recent log:"
     tail -n 20 "$MONGO_DIR/mongod.log" 2>/dev/null || true
     return 1
 }
 
-run_tui_wizard() {
-    printf '\n  %s[Step 3/4] Launching Interactive Configuration Wizard%s\n\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
-    local wizard_rc=0
-    local action_file wizard_py
-    action_file="$(mktemp)"
-    wizard_py="$(mktemp --suffix=.py)"
-    TMP_FILES+=("$action_file" "$wizard_py")
+# ------------------------------------------------------------------------------
+# Launcher & Configuration Writer (.env + start_bot_rust.sh + start_bot.sh)
+# ------------------------------------------------------------------------------
+write_env_file() {
+    local api_id="$1" api_hash="$2" bot_token="$3" sudo_id="$4"
+    local mongo_uri="$5" helper_username="$6" log_group_id="$7"
+    local default_cover_url="$8" session_string="$9"
 
-    cat > "$wizard_py" <<'PY'
-import asyncio
-import json
-import os
-import re
-import shlex
-import shutil
-import subprocess
-import sys
-import tempfile
-import urllib.request
-from pathlib import Path
+    local tmp_env
+    tmp_env="$(mktemp)"
+    cat > "$tmp_env" <<EOF
+# SpectorDev MusicPlayerBot (Rust) Environment Configuration
+API_ID="$(printf '%s' "$api_id" | sed 's/"/\\"/g')"
+API_HASH="$(printf '%s' "$api_hash" | sed 's/"/\\"/g')"
+BOT_TOKEN="$(printf '%s' "$bot_token" | sed 's/"/\\"/g')"
+SUDO_ID="$(printf '%s' "$sudo_id" | sed 's/"/\\"/g')"
+MONGO_DB_URI="$(printf '%s' "$mongo_uri" | sed 's/"/\\"/g')"
+HELPER_USERNAME="$(printf '%s' "$helper_username" | sed 's/"/\\"/g')"
+LOG_GROUP_ID="$(printf '%s' "$log_group_id" | sed 's/"/\\"/g')"
+DEFAULT_COVER_URL="$(printf '%s' "$default_cover_url" | sed 's/"/\\"/g')"
+SESSION_STRING="$(printf '%s' "$session_string" | sed 's/"/\\"/g')"
+EOF
+    chmod 600 "$tmp_env"
+    mv -f "$tmp_env" "$ENV_FILE"
+    ok_msg "Saved encrypted-permission config at $ENV_FILE (0600)."
+}
 
-from rich import box
-from rich.console import Console
-from rich.panel import Panel
-from rich.prompt import Confirm, IntPrompt, Prompt
-from rich.rule import Rule
-from rich.table import Table
+write_launchers() {
+    local force_overwrite="${1:-0}"
 
-BOT_DIR = Path(sys.argv[1])
-ACTION_FILE = Path(sys.argv[2])
-SERVICE_NAME = sys.argv[3]
-ENV_FILE = BOT_DIR / ".env"
-SESSIONS_DIR = BOT_DIR / "sessions"
-START_SCRIPT = BOT_DIR / "start_bot.sh"
+    if [ "$force_overwrite" -eq 0 ] && has_vault_launcher; then
+        ok_msg "Preserving existing OpenBot Vault launcher at $START_RUST_SCRIPT."
+        return 0
+    fi
 
-console = Console()
-
-
-def bot_is_running() -> bool:
-    try:
-        out = subprocess.check_output(["pgrep", "-f", str(BOT_DIR / "main.py")], text=True).strip()
-        if out:
-            return True
-    except Exception:
-        pass
-    if shutil.which("systemctl"):
-        rc = subprocess.call(["systemctl", "is-active", "--quiet", SERVICE_NAME], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if rc == 0:
-            return True
-    return False
-
-
-def stop_running_bot_from_wizard():
-    import time
-    if shutil.which("systemctl"):
-        rc = subprocess.call(["systemctl", "is-active", "--quiet", SERVICE_NAME], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if rc == 0:
-            prefix = [] if os.geteuid() == 0 else (["sudo"] if shutil.which("sudo") else [])
-            subprocess.call(prefix + ["systemctl", "stop", SERVICE_NAME], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.call(["pkill", "-TERM", "-f", str(BOT_DIR / "main.py")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(10):
-        if not bot_is_running():
-            return
-        time.sleep(0.3)
-    subprocess.call(["pkill", "-KILL", "-f", str(BOT_DIR / "main.py")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def load_existing_env():
-    data = {}
-    if ENV_FILE.exists():
-        for raw in ENV_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            if line.startswith("export "):
-                line = line[7:].strip()
-            k, v = line.split("=", 1)
-            k = k.strip()
-            v = v.strip()
-            try:
-                parsed = shlex.split(v)
-                if len(parsed) == 1 and "$(" not in v:
-                    v = parsed[0]
-                elif len(parsed) == 0:
-                    v = ""
-            except Exception:
-                v = v.strip('"').strip("'")
-            if "$(" not in v:
-                data[k] = v
-    if START_SCRIPT.exists() and not data:
-        for raw in START_SCRIPT.read_text(encoding="utf-8", errors="ignore").splitlines():
-            m = re.match(r'^export\s+([A-Z0-9_]+)=(.+)$', raw.strip())
-            if m and "$(" not in m.group(2):
-                try:
-                    parts = shlex.split(m.group(2))
-                    if parts:
-                        data[m.group(1)] = parts[0]
-                except Exception:
-                    pass
-    return data
-
-
-def mask_secret(val: str, keep: int = 4) -> str:
-    if not val:
-        return "-"
-    if len(val) <= keep * 2:
-        return "*" * len(val)
-    return f"{val[:keep]}...{val[-keep:]}"
-
-
-def verify_bot_token(token: str):
-    url = f"https://api.telegram.org/bot{token}/getMe"
-    req = urllib.request.Request(url, method="GET")
-    with urllib.request.urlopen(req, timeout=12) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
-    if not payload.get("ok"):
-        raise ValueError("Bot API rejected token")
-    return payload["result"]
-
-
-def ping_mongo(uri: str) -> bool:
-    import pymongo
-    client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=2500)
-    client.admin.command("ping")
-    return True
-
-
-async def verify_existing_helper(api_id: int, api_hash: str, session_string: str = ""):
-    from pyrogram import Client
-    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-    if session_string:
-        cli = Client("HelperCheck", api_id=api_id, api_hash=api_hash, session_string=session_string, in_memory=True)
-        await cli.connect()
-        try:
-            return await cli.get_me()
-        finally:
-            await cli.disconnect()
-
-    src = SESSIONS_DIR / "HelperSession.session"
-    if not src.exists():
-        raise FileNotFoundError("HelperSession.session not found")
-
-    with tempfile.TemporaryDirectory() as tmp:
-        shutil.copy2(src, Path(tmp) / "HelperSession.session")
-        cli = Client("HelperSession", api_id=api_id, api_hash=api_hash, workdir=tmp)
-        await cli.connect()
-        try:
-            return await cli.get_me()
-        finally:
-            await cli.disconnect()
-
-
-async def interactive_helper_login(api_id: int, api_hash: str):
-    from pyrogram import Client
-    from pyrogram.errors import BadRequest, FloodWait, PhoneCodeExpired, PhoneCodeInvalid, SessionPasswordNeeded
-
-    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        tmp_path = Path(tmp_dir)
-        cli = Client("HelperSession", api_id=api_id, api_hash=api_hash, workdir=str(tmp_path))
-        await cli.connect()
-        try:
-            while True:
-                phone = Prompt.ask("[bold cyan]Helper Phone Number[/] (e.g. +989123456789, or 'q' to cancel)").strip()
-                if phone.lower() in {"q", "quit", "cancel", "skip"}:
-                    return None, ""
-                try:
-                    with console.status("[cyan]Sending verification code to Telegram...[/]", spinner="dots"):
-                        sent = await cli.send_code(phone)
-                    break
-                except FloodWait as fw:
-                    console.print(f"[red]Telegram FloodWait: please wait {fw.value}s before retrying.[/]")
-                except Exception as exc:
-                    console.print(f"[red]Failed to send code:[/] {exc}")
-                    if not Confirm.ask("Try another phone number?", default=True):
-                        return None, ""
-
-            while True:
-                code = Prompt.ask("[bold cyan]Telegram 5-digit Login Code[/] ('r' resend, 'q' cancel)").strip().replace("-", "").replace(" ", "")
-                if code.lower() in {"q", "quit", "cancel"}:
-                    return None, ""
-                if code.lower() in {"r", "resend"}:
-                    try:
-                        with console.status("[cyan]Resending code...[/]", spinner="dots"):
-                            sent = await cli.send_code(phone)
-                        console.print("[green]Code resent.[/]")
-                    except Exception as exc:
-                        console.print(f"[red]Resend failed:[/] {exc}")
-                    continue
-                try:
-                    await cli.sign_in(phone, sent.phone_code_hash, code)
-                    break
-                except SessionPasswordNeeded:
-                    while True:
-                        pwd = Prompt.ask("[bold yellow]Telegram 2FA Password[/] ('q' cancel)", password=True)
-                        if pwd.lower() in {"q", "quit", "cancel"}:
-                            return None, ""
-                        try:
-                            await cli.check_password(pwd)
-                            break
-                        except BadRequest as pwd_err:
-                            console.print(f"[red]Wrong 2FA password:[/] {pwd_err}")
-                    break
-                except (PhoneCodeInvalid, PhoneCodeExpired) as code_err:
-                    console.print(f"[red]Code error:[/] {code_err}")
-                    if Confirm.ask("Resend new code?", default=True):
-                        try:
-                            sent = await cli.send_code(phone)
-                        except Exception as send_err:
-                            console.print(f"[red]Resend failed:[/] {send_err}")
-                except FloodWait as fw:
-                    console.print(f"[red]Telegram FloodWait: wait {fw.value}s.[/]")
-                    if not Confirm.ask("Retry?", default=False):
-                        return None, ""
-                except Exception as exc:
-                    console.print(f"[red]Sign-in error:[/] {exc}")
-                    if not Confirm.ask("Retry code entry?", default=True):
-                        return None, ""
-
-            me = await cli.get_me()
-            exported = await cli.export_session_string()
-        finally:
-            await cli.disconnect()
-
-        for old_name in ("HelperSession.session", "HelperSession.session-journal"):
-            old_p = SESSIONS_DIR / old_name
-            if old_p.exists():
-                old_p.unlink()
-        shutil.copy2(tmp_path / "HelperSession.session", SESSIONS_DIR / "HelperSession.session")
-        return me, exported
-
-
-def write_env_and_launcher(cfg: dict):
-    lines = [
-        f"API_ID={shlex.quote(str(cfg['API_ID']))}",
-        f"API_HASH={shlex.quote(cfg['API_HASH'])}",
-        f"BOT_TOKEN={shlex.quote(cfg['BOT_TOKEN'])}",
-        f"SUDO_ID={shlex.quote(str(cfg['SUDO_ID']))}",
-        f"LOG_GROUP_ID={shlex.quote(str(cfg['LOG_GROUP_ID']))}",
-        f"MONGO_DB_URI={shlex.quote(cfg['MONGO_DB_URI'])}",
-        f"HELPER_USERNAME={shlex.quote(cfg['HELPER_USERNAME'])}",
-        f"SESSION_STRING={shlex.quote(cfg['SESSION_STRING'])}",
-        f"SUPPORT_GROUP_URL={shlex.quote(cfg['SUPPORT_GROUP_URL'])}",
-        f"CHANNEL_URL={shlex.quote(cfg['CHANNEL_URL'])}",
-        f"AUTHOR_URL={shlex.quote(cfg['AUTHOR_URL'])}",
-    ]
-    ENV_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(ENV_FILE, 0o600)
-
-    launcher = """#!/usr/bin/env bash
+    cat > "$START_RUST_SCRIPT" <<'SH'
+#!/usr/bin/env bash
 set -euo pipefail
 
 BOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ENV_FILE="$BOT_DIR/.env"
-export PATH="$BOT_DIR/.bin:$HOME/.deno/bin:$PATH"
+export PATH="$BOT_DIR/.bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+cd "$BOT_DIR"
 
-if [ ! -f "$ENV_FILE" ]; then
-    echo "Missing .env configuration file. Run ./install.sh first." >&2
+if [ -f "$BOT_DIR/.env" ]; then
+    set -a
+    # shellcheck disable=SC1091
+    source "$BOT_DIR/.env"
+    set +a
+fi
+
+RUST_BIN="$BOT_DIR/rust/bin/music-player-bot"
+if [ ! -x "$RUST_BIN" ]; then
+    echo "Rust binary not found at $RUST_BIN. Run ./install.sh build first." >&2
     exit 1
 fi
 
-set -a
-. "$ENV_FILE"
-set +a
+if [ "${1:-}" = "--check" ]; then
+    exec "$RUST_BIN" --check
+fi
 
-mkdir -p "$BOT_DIR/downloads" "$BOT_DIR/sessions"
-
-if [[ "${MONGO_DB_URI:-mongodb://127.0.0.1:27017}" == mongodb://127.0.0.1* || "${MONGO_DB_URI:-}" == mongodb://localhost* ]]; then
-    if ! "$BOT_DIR/.venv/bin/python" -c "import pymongo, os; pymongo.MongoClient(os.environ.get('MONGO_DB_URI', 'mongodb://127.0.0.1:27017'), serverSelectionTimeoutMS=1500).admin.command('ping')" >/dev/null 2>&1; then
+MONGO_URI="${MONGO_DB_URI:-mongodb://127.0.0.1:27017}"
+if [[ "$MONGO_URI" == *"127.0.0.1"* || "$MONGO_URI" == *"localhost"* ]]; then
+    if ! timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/27017' >/dev/null 2>&1; then
         MONGOD_BIN=""
         if [ -x "$BOT_DIR/.mongo/bin/mongod" ]; then
             MONGOD_BIN="$BOT_DIR/.mongo/bin/mongod"
@@ -1067,579 +850,478 @@ if [[ "${MONGO_DB_URI:-mongodb://127.0.0.1:27017}" == mongodb://127.0.0.1* || "$
         fi
         if [ -n "$MONGOD_BIN" ]; then
             mkdir -p "$BOT_DIR/.mongo/data"
-            setsid "$MONGOD_BIN" \\
-                --dbpath "$BOT_DIR/.mongo/data" \\
-                --bind_ip 127.0.0.1 \\
-                --port 27017 \\
-                --logpath "$BOT_DIR/.mongo/mongod.log" </dev/null >/dev/null 2>&1 &
-            for _ in $(seq 1 25); do
-                if "$BOT_DIR/.venv/bin/python" -c "import pymongo; pymongo.MongoClient('mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=1000).admin.command('ping')" >/dev/null 2>&1; then
-                    break
-                fi
-                sleep 0.5
-            done
+            setsid -f "$MONGOD_BIN" \
+                --dbpath "$BOT_DIR/.mongo/data" \
+                --bind_ip 127.0.0.1 \
+                --port 27017 \
+                --logpath "$BOT_DIR/.mongo/mongod.log" </dev/null >/dev/null 2>&1
+            sleep 1
         fi
     fi
 fi
 
-cd "$BOT_DIR"
-exec "$BOT_DIR/.venv/bin/python" "$BOT_DIR/main.py"
-"""
-    START_SCRIPT.write_text(launcher, encoding="utf-8")
-    os.chmod(START_SCRIPT, 0o700)
+exec "$RUST_BIN" "$@"
+SH
+    chmod 700 "$START_RUST_SCRIPT"
 
+    cat > "$START_COMPAT_SCRIPT" <<'SH'
+#!/usr/bin/env bash
+BOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "$BOT_DIR/start_bot_rust.sh" "$@"
+SH
+    chmod 700 "$START_COMPAT_SCRIPT"
+    ok_msg "Generated Rust launcher scripts ($START_RUST_SCRIPT & $START_COMPAT_SCRIPT)."
+}
 
-def main():
-    existing = load_existing_env()
+verify_bot_token_live() {
+    local token="$1" resp ok uname=""
+    resp="$(curl -fsS --max-time 8 "https://api.telegram.org/bot${token}/getMe" 2>/dev/null || true)"
+    ok="$(printf '%s' "$resp" | grep -o '"ok":true' || true)"
+    if [ -z "$ok" ]; then
+        return 1
+    fi
+    uname="$(json_extract_field "$resp" "username")"
+    [ -n "$uname" ] && printf '@%s' "$uname"
+    return 0
+}
 
-    console.print(
-        Panel(
-            "[bold cyan]SpectorDev MusicPlayerBot[/]  [white]•[/]  [bold white]Configuration Wizard[/]\n"
-            "[dim]Follow the 5 steps below to configure credentials, database, and Helper session.\n"
-            "Press Enter to accept shown defaults.[/]",
-            border_style="bright_magenta",
-            box=box.ROUNDED,
-            padding=(1, 2),
-        )
-    )
+run_interactive_config_wizard() {
+    printf '\n  %s[Step 3/5] Bot Credentials & Database Configuration%s\n\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
 
-    console.print(Rule("[bold cyan]1 / 5 • Telegram API & Bot Credentials[/]", style="cyan"))
-    while True:
-        default_api_id = existing.get("API_ID")
-        if default_api_id and str(default_api_id).isdigit():
-            api_id = IntPrompt.ask("[bold cyan]API_ID[/] (from my.telegram.org)", default=int(default_api_id))
-        else:
-            api_id = IntPrompt.ask("[bold cyan]API_ID[/] (from my.telegram.org)")
-        if api_id > 0:
+    local ex_api_id ex_api_hash ex_bot_token ex_sudo_id ex_mongo ex_helper ex_log ex_cover ex_ss
+    ex_api_id="$(read_env_var "API_ID")"
+    ex_api_hash="$(read_env_var "API_HASH")"
+    ex_bot_token="$(read_env_var "BOT_TOKEN")"
+    ex_sudo_id="$(read_env_var "SUDO_ID")"
+    ex_mongo="$(read_env_var "MONGO_DB_URI")"
+    [ -n "$ex_mongo" ] || ex_mongo="mongodb://127.0.0.1:27017"
+    ex_helper="$(read_env_var "HELPER_USERNAME")"
+    ex_log="$(read_env_var "LOG_GROUP_ID")"
+    ex_cover="$(read_env_var "DEFAULT_COVER_URL")"
+    ex_ss="$(read_env_var "SESSION_STRING")"
+
+    local api_id api_hash bot_token sudo_id mongo_uri helper_username log_group_id default_cover_url session_string
+
+    while :; do
+        prompt_input "Telegram API_ID (from my.telegram.org)" "$ex_api_id" api_id
+        if [[ "$api_id" =~ ^[0-9]+$ ]] && [ "$api_id" -gt 0 ]; then
             break
-        console.print("[red]API_ID must be a positive number.[/]")
-
-    while True:
-        default_hash = existing.get("API_HASH", "")
-        if default_hash:
-            use_prev = Confirm.ask(f"Keep existing [bold]API_HASH[/] ({mask_secret(default_hash)})?", default=True)
-            api_hash = default_hash if use_prev else Prompt.ask("[bold cyan]API_HASH[/]", password=True).strip()
-        else:
-            api_hash = Prompt.ask("[bold cyan]API_HASH[/]", password=True).strip()
-        api_hash = api_hash.strip().strip('"').strip("'")
-        if len(api_hash) < 16:
-            console.print("[red]API_HASH looks too short. Please enter a valid hash.[/]")
-            continue
-        if not re.fullmatch(r"[0-9a-fA-F]{32}", api_hash):
-            console.print("[yellow]Warning: Telegram API_HASH is normally 32 hex characters.[/]")
-            if not Confirm.ask("Use this API_HASH anyway?", default=True):
-                continue
-        break
-
-    bot_username = ""
-    while True:
-        default_token = existing.get("BOT_TOKEN", "")
-        if default_token:
-            use_prev_tok = Confirm.ask(f"Keep existing [bold]BOT_TOKEN[/] ({mask_secret(default_token, 6)})?", default=True)
-            bot_token = default_token if use_prev_tok else Prompt.ask("[bold cyan]BOT_TOKEN[/] (from @BotFather)", password=True).strip()
-        else:
-            bot_token = Prompt.ask("[bold cyan]BOT_TOKEN[/] (from @BotFather)", password=True).strip()
-        bot_token = bot_token.strip().strip('"').strip("'")
-        if ":" not in bot_token:
-            console.print("[red]Invalid token format (expected digits:secret).[/]")
-            continue
-        try:
-            with console.status("[cyan]Verifying BOT_TOKEN with Telegram...[/]", spinner="dots"):
-                bot_info = verify_bot_token(bot_token)
-            bot_username = bot_info.get("username", "")
-            console.print(f"  [green]✓ Verified bot:[/] [bold]@{bot_username}[/] (ID: {bot_info.get('id')})")
-            break
-        except Exception as exc:
-            console.print(f"[red]BOT_TOKEN verification failed:[/] {exc}")
-            if Confirm.ask("Save this token anyway without online check?", default=False):
-                break
-
-    console.print()
-    console.print(Rule("[bold cyan]2 / 5 • Owner & Log Destination[/]", style="cyan"))
-    default_sudo = existing.get("SUDO_ID")
-    if default_sudo and str(default_sudo).lstrip("-").isdigit():
-        sudo_id = IntPrompt.ask("[bold cyan]SUDO_ID[/] (Owner numeric Telegram ID)", default=int(default_sudo))
-    else:
-        sudo_id = IntPrompt.ask("[bold cyan]SUDO_ID[/] (Owner numeric Telegram ID)")
-
-    default_log = existing.get("LOG_GROUP_ID") or str(sudo_id)
-    log_group_id = IntPrompt.ask("[bold cyan]LOG_GROUP_ID[/] (Log group/channel or owner ID)", default=int(default_log))
-
-    console.print()
-    console.print(Rule("[bold cyan]3 / 5 • MongoDB Database[/]", style="cyan"))
-    console.print("  [cyan]1[/] • Local MongoDB (127.0.0.1:27017 - auto-installed if missing)")
-    console.print("  [cyan]2[/] • Custom MongoDB URI (MongoDB Atlas / remote)")
-    default_db_choice = "2" if existing.get("MONGO_DB_URI") and "127.0.0.1" not in existing.get("MONGO_DB_URI", "") and "localhost" not in existing.get("MONGO_DB_URI", "") else "1"
-    db_choice = Prompt.ask("Select MongoDB mode", choices=["1", "2"], default=default_db_choice)
-
-    need_local_mongo = "0"
-    if db_choice == "1":
-        mongo_uri = "mongodb://127.0.0.1:27017"
-        need_local_mongo = "1"
-        console.print("  [green]✓ Local MongoDB selected (will ensure mongod is installed & running).[/]")
-    else:
-        while True:
-            mongo_uri = Prompt.ask("[bold cyan]MONGO_DB_URI[/]", default=existing.get("MONGO_DB_URI", "")).strip()
-            if not mongo_uri.startswith("mongodb"):
-                console.print("[red]URI must start with mongodb:// or mongodb+srv://[/]")
-                continue
-            try:
-                with console.status("[cyan]Testing MongoDB connection...[/]", spinner="dots"):
-                    ping_mongo(mongo_uri)
-                console.print("  [green]✓ MongoDB connection succeeded![/]")
-                break
-            except Exception as exc:
-                console.print(f"[red]MongoDB connection failed:[/] {exc}")
-                if Confirm.ask("Save this URI anyway?", default=False):
-                    break
-
-    console.print()
-    console.print(Rule("[bold cyan]4 / 5 • Helper (Assistant) Telegram Account[/]", style="cyan"))
-    helper_session_file = SESSIONS_DIR / "HelperSession.session"
-    has_existing_session = helper_session_file.exists() or bool(existing.get("SESSION_STRING"))
-    helper_username = existing.get("HELPER_USERNAME", "")
-    session_string = existing.get("SESSION_STRING", "")
-
-    if has_existing_session:
-        console.print("  [cyan]1[/] • Keep & verify existing Helper session")
-        console.print("  [cyan]2[/] • Sign in to a new Helper account (Phone + OTP)")
-        console.print("  [cyan]3[/] • Paste a Pyrogram/Kurigram SESSION_STRING")
-        console.print("  [cyan]4[/] • Skip for now")
-        h_choice = Prompt.ask("Choose Helper setup", choices=["1", "2", "3", "4"], default="1")
-    else:
-        console.print("  [cyan]1[/] • Sign in interactively with Phone + OTP (Recommended)")
-        console.print("  [cyan]2[/] • Paste a Pyrogram/Kurigram SESSION_STRING")
-        console.print("  [cyan]3[/] • Skip for now")
-        raw_h = Prompt.ask("Choose Helper setup", choices=["1", "2", "3"], default="1")
-        h_choice = {"1": "2", "2": "3", "3": "4"}[raw_h]
-
-    if h_choice == "1":
-        try:
-            with console.status("[cyan]Verifying existing Helper session...[/]", spinner="dots"):
-                me = asyncio.run(verify_existing_helper(api_id, api_hash, session_string))
-            if me and me.username:
-                helper_username = f"@{me.username}"
-            console.print(f"  [green]✓ Helper verified:[/] {me.first_name} ({helper_username or me.id})")
-        except Exception as exc:
-            console.print(f"[yellow]Could not verify existing session automatically:[/] {exc}")
-            helper_username = Prompt.ask("Helper @username (optional)", default=helper_username).strip()
-    elif h_choice == "2":
-        if bot_is_running():
-            console.print("[yellow]Notice: The bot is currently running and using the active Helper session.[/]")
-            if Confirm.ask("Stop the running bot safely before signing in to a new Helper account?", default=True):
-                stop_running_bot_from_wizard()
-        me, exported = asyncio.run(interactive_helper_login(api_id, api_hash))
-        if me:
-            if me.username:
-                helper_username = f"@{me.username}"
-            else:
-                helper_username = Prompt.ask("Helper account has no @username; press Enter to leave blank or enter ID", default="").strip()
-            if Confirm.ask("Also save SESSION_STRING in .env (portable across servers)?", default=True):
-                session_string = exported
-            else:
-                session_string = ""
-            console.print(f"  [green]✓ Helper logged in:[/] {me.first_name} ({helper_username or me.id})")
-        else:
-            console.print("[yellow]Helper sign-in cancelled; existing session untouched.[/]")
-    elif h_choice == "3":
-        pasted = Prompt.ask("[bold cyan]Paste SESSION_STRING[/]", password=True).strip()
-        if pasted:
-            session_string = pasted
-        try:
-            with console.status("[cyan]Verifying SESSION_STRING...[/]", spinner="dots"):
-                me = asyncio.run(verify_existing_helper(api_id, api_hash, session_string))
-            if me and me.username:
-                helper_username = f"@{me.username}"
-            console.print(f"  [green]✓ Helper verified:[/] {me.first_name} ({helper_username or me.id})")
-        except Exception as exc:
-            console.print(f"[yellow]Could not verify SESSION_STRING:[/] {exc}")
-            helper_username = Prompt.ask("Helper @username (optional)", default=helper_username).strip()
-    else:
-        helper_username = Prompt.ask("Helper @username (optional)", default=helper_username).strip()
-
-    console.print()
-    console.print(Rule("[bold cyan]5 / 5 • SpectorDev Links & Review[/]", style="cyan"))
-    support_url = existing.get("SUPPORT_GROUP_URL", "https://t.me/SpectorDevGp")
-    channel_url = existing.get("CHANNEL_URL", "https://t.me/SpectorDev")
-    author_url = existing.get("AUTHOR_URL", "https://t.me/SpectorDev")
-    if Confirm.ask(f"Customize links? (Defaults: {support_url} | {channel_url})", default=False):
-        support_url = Prompt.ask("Support Group URL", default=support_url).strip()
-        channel_url = Prompt.ask("Channel URL", default=channel_url).strip()
-        author_url = Prompt.ask("Team/Author Button URL", default=author_url).strip()
-
-    cfg = {
-        "API_ID": api_id,
-        "API_HASH": api_hash,
-        "BOT_TOKEN": bot_token,
-        "SUDO_ID": sudo_id,
-        "LOG_GROUP_ID": log_group_id,
-        "MONGO_DB_URI": mongo_uri,
-        "HELPER_USERNAME": helper_username,
-        "SESSION_STRING": session_string,
-        "SUPPORT_GROUP_URL": support_url,
-        "CHANNEL_URL": channel_url,
-        "AUTHOR_URL": author_url,
-    }
-
-    summary = Table(title="Configuration Summary", box=box.ROUNDED, border_style="cyan", show_header=True, header_style="bold magenta")
-    summary.add_column("Setting", style="bold white")
-    summary.add_column("Value", style="green")
-    summary.add_row("API_ID", str(api_id))
-    summary.add_row("API_HASH", mask_secret(api_hash))
-    summary.add_row("BOT_TOKEN", mask_secret(bot_token, 6) + (f" (@{bot_username})" if bot_username else ""))
-    summary.add_row("SUDO_ID / LOG_GROUP_ID", f"{sudo_id} / {log_group_id}")
-    summary.add_row("MONGO_DB_URI", mask_secret(mongo_uri, 14) if "@" in mongo_uri else mongo_uri)
-    summary.add_row("HELPER_USERNAME", helper_username or "(auto)")
-    summary.add_row("HELPER_SESSION", "SESSION_STRING" if session_string else ("HelperSession.session" if helper_session_file.exists() else "Not set"))
-    summary.add_row("SUPPORT / CHANNEL", f"{support_url} | {channel_url}")
-    console.print()
-    console.print(summary)
-
-    if not Confirm.ask("\nSave configuration (.env & start_bot.sh)?", default=True):
-        console.print("[yellow]Aborted without writing files.[/]")
-        sys.exit(2)
-
-    write_env_and_launcher(cfg)
-    console.print("[bold green]✓ Saved .env (chmod 600) and start_bot.sh (chmod 700).[/]")
-
-    has_systemd = shutil.which("systemctl") is not None and os.path.isdir("/run/systemd/system") and (os.geteuid() == 0 or shutil.which("sudo") is not None)
-    console.print()
-    console.print(Rule("[bold magenta]Launch Options[/]", style="magenta"))
-    if has_systemd:
-        console.print("  [cyan]1[/] • Install & start as systemd service (auto-start on reboot)")
-        console.print("  [cyan]2[/] • Start in background (setsid nohup)")
-        console.print("  [cyan]3[/] • Do not start now")
-        launch_choice = Prompt.ask("Select launch mode", choices=["1", "2", "3"], default="1")
-    else:
-        console.print("  [cyan]1[/] • Start in background (setsid nohup)")
-        console.print("  [cyan]2[/] • Do not start now")
-        raw_l = Prompt.ask("Select launch mode", choices=["1", "2"], default="1")
-        launch_choice = "2" if raw_l == "1" else "3"
-
-    ACTION_FILE.write_text(f"NEED_LOCAL_MONGO={need_local_mongo}\nLAUNCH_MODE={launch_choice}\n", encoding="utf-8")
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except (KeyboardInterrupt, EOFError):
-        console.print("\n[yellow]Wizard cancelled.[/]")
-        sys.exit(2)
-PY
-
-    "$VENV_DIR/bin/python" "$wizard_py" "$BOT_DIR" "$action_file" "$SERVICE_NAME" || wizard_rc=$?
-
-    if [ "$wizard_rc" -ne 0 ]; then
-        if [ "$wizard_rc" -eq 2 ]; then
-            warn_msg "Configuration cancelled by user."
-            exit 0
         fi
-        err_msg "Configuration wizard exited with error ($wizard_rc)."
-        exit "$wizard_rc"
+        err_msg "API_ID must be a positive integer."
+    done
+
+    while :; do
+        prompt_input "Telegram API_HASH" "$ex_api_hash" api_hash 1
+        if [ "${#api_hash}" -ge 16 ]; then
+            break
+        fi
+        err_msg "API_HASH looks too short."
+    done
+
+    while :; do
+        prompt_input "Bot Token (from @BotFather)" "$ex_bot_token" bot_token 1
+        if [[ "$bot_token" == *:* ]]; then
+            step_msg "Verifying Bot Token with Telegram..."
+            local bot_at=""
+            if bot_at="$(verify_bot_token_live "$bot_token")"; then
+                ok_msg "Bot Token valid (${bot_at:-verified})."
+                break
+            else
+                warn_msg "Could not verify Bot Token online (network or wrong token)."
+                if prompt_confirm "Keep this token anyway?" "N"; then
+                    break
+                fi
+            fi
+        else
+            err_msg "Invalid Bot Token format (must contain ':')."
+        fi
+    done
+
+    while :; do
+        prompt_input "Owner / God Numeric Telegram User ID (SUDO_ID)" "$ex_sudo_id" sudo_id
+        if [[ "$sudo_id" =~ ^-?[0-9]+$ ]] && [ "$sudo_id" != "0" ]; then
+            break
+        fi
+        err_msg "SUDO_ID must be a valid numeric Telegram ID."
+    done
+
+    printf '\n'
+    if prompt_confirm "Use built-in portable Local MongoDB (127.0.0.1:27017)?" "Y"; then
+        mongo_uri="mongodb://127.0.0.1:27017"
+        ensure_local_mongo_running
+    else
+        while :; do
+            prompt_input "MongoDB Connection URI (mongodb://... or mongodb+srv://...)" "$ex_mongo" mongo_uri
+            if [[ "$mongo_uri" == mongodb://* || "$mongo_uri" == mongodb+srv://* ]]; then
+                break
+            fi
+            err_msg "URI must start with mongodb:// or mongodb+srv://"
+        done
     fi
 
-    source "$action_file"
+    printf '\n'
+    prompt_input "Default Helper @username (optional, auto-detected on login)" "$ex_helper" helper_username
+    prompt_input "Log Group ID (e.g. -100... or blank)" "$ex_log" log_group_id
+    prompt_input "Default Player Cover Image/GIF URL (optional HTTPS URL)" "$ex_cover" default_cover_url
+    session_string="$ex_ss"
 
-    printf '\n  %s[Step 4/4] Finalizing Database & Launching Bot%s\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
-    if [ "${NEED_LOCAL_MONGO:-0}" = "1" ]; then
+    write_env_file "$api_id" "$api_hash" "$bot_token" "$sudo_id" "$mongo_uri" \
+        "$helper_username" "$log_group_id" "$default_cover_url" "$session_string"
+    write_launchers 0
+}
+
+run_helper_login_wizard() {
+    printf '\n  %s[Step 4/5] Helper Assistant Account Login (MTProto)%s\n\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
+    load_runtime_env
+
+    if [ ! -x "$RUST_BIN" ]; then
+        err_msg "Rust binary is missing at $RUST_BIN."
+        return 1
+    fi
+
+    step_msg "Note: You can also log in & manage multiple helpers live inside Telegram"
+    step_msg "      under Owner Panel -> Helper Management after bot startup!"
+    printf '\n'
+
+    local existing_ok=0
+    if [ -f "$SESSIONS_DIR/HelperSession.ferogram.session" ] || [ -f "$SESSIONS_DIR/HelperSession.session" ] || [ -n "${SESSION_STRING:-}" ]; then
+        step_msg "Checking existing helper session..."
+        if "$START_RUST_SCRIPT" --verify-helper 2>/dev/null || "$RUST_BIN" --verify-helper 2>/dev/null; then
+            existing_ok=1
+            ok_msg "Existing helper session verified and active!"
+            if ! prompt_confirm "Re-login or replace the primary helper session?" "N"; then
+                return 0
+            fi
+        else
+            warn_msg "Existing helper session failed verification or expired."
+        fi
+    fi
+
+    printf '    %s1.%s Interactive Telegram Phone + OTP + 2FA Login (recommended)\n' "${C_CYAN}${C_BOLD}" "$C_RESET"
+    printf '    %s2.%s Import Session String (ferogram / Pyrogram v1/v2 / Telethon)\n' "${C_CYAN}${C_BOLD}" "$C_RESET"
+    printf '    %s3.%s Skip for now (add helpers later inside Telegram Owner Panel)\n\n' "${C_CYAN}${C_BOLD}" "$C_RESET"
+
+    local choice=""
+    prompt_input "Select option [1/2/3]" "1" choice
+    case "$choice" in
+        1)
+            local login_out rc=0
+            load_runtime_env
+            if has_vault_launcher; then
+                "$START_RUST_SCRIPT" --login-helper || rc=$?
+            else
+                "$RUST_BIN" --login-helper || rc=$?
+            fi
+            if [ "$rc" -eq 0 ]; then
+                ok_msg "Helper account logged in and saved to sessions/HelperSession.ferogram.session."
+                local verify_line=""
+                if has_vault_launcher; then
+                    verify_line="$("$START_RUST_SCRIPT" --verify-helper 2>/dev/null | grep 'HELPER_VERIFY_OK' | head -n 1 || true)"
+                else
+                    verify_line="$("$RUST_BIN" --verify-helper 2>/dev/null | grep 'HELPER_VERIFY_OK' | head -n 1 || true)"
+                fi
+                if [ -n "$verify_line" ]; then
+                    local detected_uname
+                    detected_uname="$(printf '%s' "$verify_line" | sed -n 's/.*username=\([^ ]*\).*/\1/p')"
+                    if [ -n "$detected_uname" ] && [ -f "$ENV_FILE" ]; then
+                        local cur_u
+                        cur_u="$(read_env_var "HELPER_USERNAME")"
+                        if [ -z "$cur_u" ]; then
+                            update_env_key "HELPER_USERNAME" "$detected_uname"
+                            ok_msg "Updated HELPER_USERNAME=$detected_uname in .env."
+                        fi
+                    fi
+                fi
+            else
+                warn_msg "Helper terminal login did not complete. You can retry './install.sh session' or add inside Telegram."
+            fi
+            ;;
+        2)
+            local ss=""
+            prompt_input "Paste Session String" "" ss 1
+            if [ -n "$ss" ] && [ -f "$ENV_FILE" ]; then
+                update_env_key "SESSION_STRING" "$ss"
+                load_runtime_env
+                if "$RUST_BIN" --verify-helper; then
+                    ok_msg "Session String verified and converted cleanly!"
+                else
+                    warn_msg "Session String verification failed; check string or retry."
+                fi
+            fi
+            ;;
+        3|*)
+            ok_msg "Skipped terminal helper login. Add helpers anytime via Owner Panel in Telegram."
+            ;;
+    esac
+    return 0
+}
+
+update_env_key() {
+    local key="$1" val="$2"
+    [ -f "$ENV_FILE" ] || return 0
+    local tmp_f escaped
+    tmp_f="$(mktemp)"
+    escaped="$(printf '%s' "$val" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    if grep -qE "^(export[[:space:]]+)?${key}=" "$ENV_FILE"; then
+        awk -v k="$key" -v v="\"$escaped\"" '
+            $0 ~ "^(export[[:space:]]+)?" k "=" { print k "=" v; next }
+            { print }
+        ' "$ENV_FILE" > "$tmp_f"
+    else
+        cp "$ENV_FILE" "$tmp_f"
+        printf '%s="%s"\n' "$key" "$escaped" >> "$tmp_f"
+    fi
+    chmod 600 "$tmp_f"
+    mv -f "$tmp_f" "$ENV_FILE"
+}
+
+run_preflight_check() {
+    printf '\n  %s[Step 5/5] Verifying Binary, Database, Sessions & Media Stack%s\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
+    load_runtime_env
+    local mongo_uri="${MONGO_DB_URI:-}"
+    if is_local_mongo_uri "$mongo_uri"; then
+        ensure_local_mongo_running || true
+    fi
+    if [ -x "$START_RUST_SCRIPT" ]; then
+        if "$START_RUST_SCRIPT" --check; then
+            ok_msg "Pre-flight check passed!"
+            return 0
+        fi
+    elif [ -x "$RUST_BIN" ]; then
+        if "$RUST_BIN" --check; then
+            ok_msg "Pre-flight check passed!"
+            return 0
+        fi
+    fi
+    warn_msg "Pre-flight check reported issues; review messages above."
+    return 1
+}
+
+# ------------------------------------------------------------------------------
+# Bot Lifecycle Management & systemd Service
+# ------------------------------------------------------------------------------
+start_bot() {
+    if is_bot_running; then
+        ok_msg "Bot is already running (PID: $(get_bot_pids))."
+        return 0
+    fi
+    if [ ! -x "$RUST_BIN" ]; then
+        err_msg "Rust binary missing at $RUST_BIN. Run './install.sh build' first."
+        return 1
+    fi
+    if [ ! -x "$START_RUST_SCRIPT" ]; then
+        err_msg "Launcher missing at $START_RUST_SCRIPT. Run './install.sh setup' first."
+        return 1
+    fi
+
+    if command -v systemctl >/dev/null 2>&1 && [ -f "$SERVICE_FILE" ]; then
+        step_msg "Starting systemd service $SERVICE_NAME..."
+        $SUDO systemctl start "$SERVICE_NAME"
+        sleep 2
+        if systemctl is-active --quiet "$SERVICE_NAME"; then
+            ok_msg "Service $SERVICE_NAME started successfully."
+            return 0
+        fi
+        err_msg "Service failed to stay active. Check: journalctl -u $SERVICE_NAME -n 40"
+        return 1
+    fi
+
+    load_runtime_env
+    if is_local_mongo_uri "${MONGO_DB_URI:-}"; then
         ensure_local_mongo_running
     fi
 
-    case "${LAUNCH_MODE:-3}" in
-        1)
-            install_and_start_systemd
-            ;;
-        2)
-            start_background_bot
-            ;;
-        3)
-            ok_msg "Setup complete! Start anytime with: $START_SCRIPT"
-            ;;
-    esac
+    step_msg "Starting Rust bot in background..."
+    setsid -f "$START_RUST_SCRIPT" > "$LOG_FILE" 2>&1 < /dev/null
+    sleep 2
+    local pids
+    pids="$(get_bot_pids)"
+    if [ -n "$pids" ]; then
+        ok_msg "Rust bot started cleanly (PID $pids). Log: $LOG_FILE"
+        return 0
+    fi
+    err_msg "Bot exited unexpectedly right after startup. Last log lines:"
+    tail -n 25 "$LOG_FILE" 2>/dev/null || true
+    return 1
 }
 
 stop_bot() {
-    step_msg "Stopping any running bot instance..."
+    local stopped=0
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
+        step_msg "Stopping systemd service $SERVICE_NAME..."
         $SUDO systemctl stop "$SERVICE_NAME" || true
+        stopped=1
     fi
+
     local pids
-    pids="$(pgrep -f "$BOT_DIR/main.py" || true)"
+    pids="$(get_bot_pids)"
     if [ -n "$pids" ]; then
-        kill $pids >/dev/null 2>&1 || true
-        sleep 2
-        pids="$(pgrep -f "$BOT_DIR/main.py" || true)"
+        step_msg "Stopping Rust bot process ($pids)..."
+        # shellcheck disable=SC2086
+        kill -TERM $pids 2>/dev/null || true
+        local i
+        for i in $(seq 1 15); do
+            sleep 0.5
+            [ -z "$(get_bot_pids)" ] && break
+        done
+        pids="$(get_bot_pids)"
         if [ -n "$pids" ]; then
-            kill -9 $pids >/dev/null 2>&1 || true
+            # shellcheck disable=SC2086
+            kill -KILL $pids 2>/dev/null || true
         fi
+        stopped=1
     fi
-    ok_msg "Bot stopped."
-}
 
-verify_bot_startup() {
-    step_msg "Waiting for bot, Helper, and PyTgCalls startup..."
-    local ok=0
-    local exited_early=0
-    for i in $(seq 1 50); do
-        if grep -q "PYTGCALLS_STARTED: OK" "$LOG_FILE" 2>/dev/null && is_bot_running; then
-            ok=1
-            break
-        fi
-        if [ "$i" -gt 4 ] && ! is_bot_running; then
-            exited_early=1
-            break
-        fi
-        sleep 0.5
-    done
-    if [ "$ok" -eq 1 ]; then
-        local bot_line asst_line
-        bot_line="$(grep -m1 "^BOT_STARTED:" "$LOG_FILE" 2>/dev/null || true)"
-        asst_line="$(grep -m1 "^ASSISTANT_STARTED:" "$LOG_FILE" 2>/dev/null || true)"
-        [ -n "$bot_line" ] && ok_msg "$bot_line"
-        [ -n "$asst_line" ] && ok_msg "$asst_line"
-        ok_msg "PyTgCalls voice engine started cleanly!"
-    elif [ "$exited_early" -eq 1 ]; then
-        err_msg "Bot process exited during startup! Last 25 lines of $LOG_FILE:"
-        tail -n 25 "$LOG_FILE" 2>/dev/null || true
-        return 1
+    if [ "$stopped" -eq 1 ]; then
+        ok_msg "Rust bot stopped cleanly."
     else
-        warn_msg "Bot is still initializing or waiting on Telegram; recent lines from $LOG_FILE:"
-        tail -n 20 "$LOG_FILE" 2>/dev/null || true
+        ok_msg "Bot is already stopped."
     fi
 }
 
-install_and_start_systemd() {
-    if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO" ]; then
-        warn_msg "Root or sudo is unavailable; falling back to background launch."
-        start_background_bot
+restart_bot() {
+    stop_bot
+    start_bot
+}
+
+show_logs() {
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
+        step_msg "Showing systemd journal for $SERVICE_NAME (Ctrl+C to exit)..."
+        $SUDO journalctl -u "$SERVICE_NAME" -n 60 -f
+    elif [ -f "$LOG_FILE" ]; then
+        step_msg "Tailing $LOG_FILE (Ctrl+C to exit)..."
+        tail -n 60 -f "$LOG_FILE"
+    else
+        warn_msg "No log file found at $LOG_FILE."
+    fi
+}
+
+install_systemd_service() {
+    if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+        warn_msg "systemd is not active on this host; skipping service installation."
         return 0
     fi
-    stop_bot
-    local run_user
-    run_user="$(id -un)"
-    local tmp_unit
+    if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO" ]; then
+        err_msg "Root or sudo privileges are required to install systemd unit."
+        return 1
+    fi
+
+    local run_user run_group tmp_unit
+    run_user="${SUDO_USER:-$(id -un)}"
+    run_group="$(id -gn "$run_user" 2>/dev/null || id -gn)"
     tmp_unit="$(mktemp)"
     TMP_FILES+=("$tmp_unit")
+
     cat > "$tmp_unit" <<EOF
 [Unit]
-Description=SpectorDev MusicPlayerBot
+Description=SpectorDev MusicPlayerBot (Rust)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=$run_user
+Group=$run_group
 WorkingDirectory=$BOT_DIR
-ExecStart=$START_SCRIPT
+Environment="PATH=$BIN_DIR:/home/$run_user/.cargo/bin:/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=/bin/bash "$START_RUST_SCRIPT"
 Restart=always
 RestartSec=5
-KillMode=process
-TimeoutStopSec=15
-StandardOutput=append:$LOG_FILE
-StandardError=append:$LOG_FILE
+KillSignal=SIGINT
+TimeoutStopSec=20
 
 [Install]
 WantedBy=multi-user.target
 EOF
-    : > "$LOG_FILE"
-    $SUDO cp "$tmp_unit" "$SERVICE_FILE"
+
+    $SUDO mv -f "$tmp_unit" "$SERVICE_FILE"
     $SUDO chmod 644 "$SERVICE_FILE"
     $SUDO systemctl daemon-reload
-    $SUDO systemctl enable --now "$SERVICE_NAME"
-    ok_msg "Systemd service '$SERVICE_NAME' enabled and started."
-    verify_bot_startup
+    $SUDO systemctl enable "$SERVICE_NAME"
+    ok_msg "Installed and enabled systemd service ($SERVICE_NAME)."
 }
 
 remove_systemd_service() {
     if [ -f "$SERVICE_FILE" ]; then
-        $SUDO systemctl disable --now "$SERVICE_NAME" >/dev/null 2>&1 || true
+        $SUDO systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+        $SUDO systemctl disable "$SERVICE_NAME" 2>/dev/null || true
         $SUDO rm -f "$SERVICE_FILE"
-        $SUDO systemctl daemon-reload || true
-        ok_msg "Systemd service '$SERVICE_NAME' removed."
+        $SUDO systemctl daemon-reload 2>/dev/null || true
+        ok_msg "Removed systemd service $SERVICE_NAME."
     else
-        warn_msg "Systemd service '$SERVICE_NAME' is not installed."
+        warn_msg "Systemd service $SERVICE_NAME is not installed."
     fi
 }
 
-start_background_bot() {
-    stop_bot
-    if [ ! -x "$START_SCRIPT" ]; then
-        err_msg "Launcher script $START_SCRIPT not found or not executable."
-        exit 1
-    fi
-    : > "$LOG_FILE"
-    setsid nohup "$START_SCRIPT" > "$LOG_FILE" 2>&1 < /dev/null &
-    ok_msg "Bot launched in background (log: $LOG_FILE)."
-    verify_bot_startup
-}
-
-restart_bot() {
-    if command -v systemctl >/dev/null 2>&1 && [ -f "$SERVICE_FILE" ]; then
-        step_msg "Restarting systemd service '$SERVICE_NAME'..."
-        : > "$LOG_FILE"
-        $SUDO systemctl restart "$SERVICE_NAME"
-        verify_bot_startup
-    else
-        start_background_bot
-    fi
-}
-
-show_logs() {
-    if [ ! -f "$LOG_FILE" ]; then
-        warn_msg "No log file found at $LOG_FILE."
+manage_systemd_menu() {
+    if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+        warn_msg "systemd is not active on this host."
         return 0
     fi
-    if has_rich_venv; then
-        "$VENV_DIR/bin/python" - "$LOG_FILE" <<'PY'
-import sys
-from pathlib import Path
-from rich import box
-from rich.console import Console
-from rich.panel import Panel
-
-log_path = Path(sys.argv[1])
-lines = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-60:]
-console = Console()
-console.print(Panel("\n".join(lines) if lines else "[dim](empty)[/]", title="bot.log (last 60 lines)", border_style="cyan", box=box.ROUNDED))
-PY
-    else
-        tail -n 60 "$LOG_FILE"
-    fi
-}
-
-print_completion_footer() {
-    if has_rich_venv; then
-        "$VENV_DIR/bin/python" - "$BOT_DIR" <<'PY'
-import sys
-from rich import box
-from rich.console import Console
-from rich.panel import Panel
-
-bot_dir = sys.argv[1]
-Console().print(
-    Panel(
-        f"[bold white]Folder:[/] [green]{bot_dir}[/]\n\n"
-        "[bold cyan]./install.sh[/]             Open Control Center\n"
-        "[bold cyan]./install.sh status[/]      System & Service Status\n"
-        "[bold cyan]./install.sh logs[/]        Recent Bot Logs\n"
-        "[bold cyan]./install.sh restart[/]     Restart Bot\n"
-        "[bold cyan]./install.sh stop[/]        Stop Bot\n"
-        "[bold cyan]./install.sh update[/]      Update Bot from GitHub\n"
-        "[bold cyan]./install.sh reconfigure[/] Update .env / Helper Login",
-        title="[bold green]SpectorDev MusicPlayerBot Management[/]",
-        border_style="green",
-        box=box.ROUNDED,
-        width=74,
-        padding=(0, 2),
-    )
-)
-PY
-        return 0
-    fi
-    printf '\n'
-    box_top "${C_GREEN}" "Management Commands"
-    box_row "${C_GREEN}" "Folder: $BOT_DIR" "Folder: $BOT_DIR"
-    box_row "${C_GREEN}" "./install.sh status      | ./install.sh logs" "./install.sh status      | ./install.sh logs"
-    box_row "${C_GREEN}" "./install.sh restart     | ./install.sh stop" "./install.sh restart     | ./install.sh stop"
-    box_row "${C_GREEN}" "./install.sh update      | ./install.sh check-update" "./install.sh update      | ./install.sh check-update"
-    box_row "${C_GREEN}" "./install.sh reconfigure | ./install.sh systemd" "./install.sh reconfigure | ./install.sh systemd"
-    box_bottom "${C_GREEN}"
-    printf '\n'
-}
-
-full_install() {
-    print_banner
-    print_sys_info
-    install_system_prereqs
-    setup_python_venv
-    run_tui_wizard
-    print_completion_footer
-}
-
-reconfigure_only() {
-    print_banner
-    print_sys_info
-    if ! has_rich_venv; then
-        setup_python_venv
-    fi
-    run_tui_wizard
-    print_completion_footer
-}
-
-_post_update_cmd() {
-    local was_running="${1:-0}"
-    local py_cmd=""
-    if [ -x "$VENV_DIR/bin/python" ]; then
-        py_cmd="$VENV_DIR/bin/python"
-    else
-        setup_python_venv
-        py_cmd="$VENV_DIR/bin/python"
-    fi
-
-    if [ -x "$VENV_DIR/bin/pip" ] && [ -f "$BOT_DIR/requirements.txt" ]; then
-        step_msg "Syncing Python dependencies from requirements.txt..."
-        if ! "$VENV_DIR/bin/pip" install -q --disable-pip-version-check -r "$BOT_DIR/requirements.txt"; then
-            err_msg "Failed to install updated requirements.txt packages."
-            exit 1
+    if [ -f "$SERVICE_FILE" ]; then
+        if prompt_confirm "Service '$SERVICE_NAME' exists. Remove it?" "N"; then
+            remove_systemd_service
         fi
-        "$VENV_DIR/bin/pip" install -q --disable-pip-version-check "rich>=13.7.0"
-    fi
-
-    ensure_silence_asset
-    step_msg "Verifying Python syntax across updated files..."
-    "$py_cmd" -m compileall -q "$BOT_DIR/main.py" "$BOT_DIR/bot"
-    ok_msg "Updated successfully to $(get_local_version)."
-
-    if [ "$was_running" = "1" ]; then
-        step_msg "Restarting bot with updated version..."
-        restart_bot
     else
-        warn_msg "Bot was not running before update; start anytime with: ./install.sh start"
+        install_systemd_service
+        if prompt_confirm "Start service '$SERVICE_NAME' now?" "Y"; then
+            start_bot
+        fi
     fi
+}
+
+# ------------------------------------------------------------------------------
+# Self-Updater (Git & GitHub Tarball Archive + Rust Rebuild)
+# ------------------------------------------------------------------------------
+fetch_latest_release_info() {
+    local json=""
+    json="$(curl -fsSL --max-time 6 -H "Accept: application/vnd.github+json" -H "User-Agent: SpectorMusicBot-RustUpdater" "$RELEASES_API_URL" 2>/dev/null || true)"
+    local tag="" name="" tarball=""
+    if [ -n "$json" ]; then
+        tag="$(json_extract_field "$json" "tag_name")"
+        name="$(json_extract_field "$json" "name")"
+        tarball="https://github.com/${REPO_SLUG}/archive/refs/tags/${tag}.tar.gz"
+    fi
+    printf '%s|%s|%s' "$tag" "$name" "$tarball"
+}
+
+post_update_cmd() {
+    local was_running="${1:-0}"
+    printf '\n'
+    step_msg "Running post-update Rust build & dependency refresh..."
+    install_system_prereqs
+    build_rust_binary 0
+    ensure_silence_asset
+    write_launchers 0
+    run_preflight_check || true
+
+    if command -v systemctl >/dev/null 2>&1 && [ -f "$SERVICE_FILE" ]; then
+        install_systemd_service
+    fi
+    if [ "$was_running" -eq 1 ]; then
+        start_bot || true
+    fi
+    ok_msg "Update finished cleanly (version: $(get_local_version))."
 }
 
 update_bot_cmd() {
-    local check_only=0
-    local assume_yes=0
-    local force_update=0
+    local assume_yes=0 check_only=0 force_update=0
+    local arg
     for arg in "$@"; do
         case "$arg" in
-            --check|-c) check_only=1 ;;
-            --yes|-y) assume_yes=1 ;;
-            --force|-f) force_update=1 ;;
+            -y|--yes) assume_yes=1 ;;
+            --check)  check_only=1 ;;
+            --force)  force_update=1 ;;
         esac
     done
 
     print_banner
-    local local_ver rel_json latest_tag rel_name tarball_url html_url rel_body
+    local local_ver info latest_tag rel_name tarball_url
     local_ver="$(get_local_version)"
-    step_msg "Checking GitHub for updates (current: $local_ver)..."
-    rel_json="$(fetch_latest_release_json 6)"
-
-    local py_cmd=""
-    if [ -x "$VENV_DIR/bin/python" ]; then
-        py_cmd="$VENV_DIR/bin/python"
-    else
-        py_cmd="$(find_best_python || command -v python3 || true)"
-    fi
-
-    latest_tag=""
-    rel_name=""
-    tarball_url=""
-    html_url=""
-    rel_body=""
-    if [ -n "$py_cmd" ] && [ -n "$rel_json" ]; then
-        eval "$("$py_cmd" - "$rel_json" <<'PY'
-import json, shlex, sys
-d = json.loads(sys.argv[1])
-print(f"latest_tag={shlex.quote(d.get('tag', ''))}")
-print(f"rel_name={shlex.quote(d.get('name', ''))}")
-print(f"tarball_url={shlex.quote(d.get('tarball_url', ''))}")
-print(f"html_url={shlex.quote(d.get('html_url', ''))}")
-print(f"rel_body={shlex.quote(d.get('body', ''))}")
-PY
-)"
-    fi
+    step_msg "Current version: $local_ver"
+    step_msg "Checking GitHub for updates ($REPO_SLUG)..."
+    info="$(fetch_latest_release_info)"
+    IFS='|' read -r latest_tag rel_name tarball_url <<<"$info"
 
     local has_git=0 local_sha="" remote_sha="" has_update=0
     if [ -d "$BOT_DIR/.git" ] && command -v git >/dev/null 2>&1; then
@@ -1653,61 +1335,29 @@ PY
                 fi
             fi
         else
-            warn_msg "Could not fetch git history from $REPO_URL; using GitHub release check."
+            warn_msg "Could not fetch git remote; falling back to release tag/archive."
         fi
     fi
 
-    if [ -n "$latest_tag" ] && [ -n "$py_cmd" ]; then
-        local tag_is_newer="0"
-        tag_is_newer="$("$py_cmd" - "$local_ver" "$latest_tag" <<'PY' 2>/dev/null || echo 0
-import re, sys
-def parse(v):
-    nums = [int(x) for x in re.findall(r'\d+', v)]
-    return tuple(nums) if nums else (0,)
-lv, rv = parse(sys.argv[1]), parse(sys.argv[2])
-print("1" if rv > lv else "0")
-PY
-)"
-        if [ "$tag_is_newer" = "1" ]; then
-            has_update=1
-        fi
-    elif [ -n "$latest_tag" ] && [ "$latest_tag" != "$local_ver" ]; then
+    if [ -n "$latest_tag" ] && [ "$latest_tag" != "$local_ver" ]; then
         has_update=1
     elif [ -z "$latest_tag" ] && [ "$has_git" -eq 0 ]; then
         has_update=1
     fi
 
-    if [ -n "$latest_tag" ]; then
-        ok_msg "Latest GitHub release: $latest_tag${rel_name:+ ($rel_name)}"
-    else
-        warn_msg "No published GitHub release tag detected; comparing with main branch."
-    fi
-    if [ -n "$local_sha" ] && [ -n "$remote_sha" ]; then
-        step_msg "Local commit: $local_sha  |  Remote main: $remote_sha"
-    fi
+    [ -n "$latest_tag" ] && ok_msg "Latest GitHub tag: $latest_tag ${rel_name:+($rel_name)}"
+    [ -n "$local_sha$remote_sha" ] && step_msg "Local commit: ${local_sha:-?} | Remote main: ${remote_sha:-?}"
 
     if [ "$has_update" -eq 0 ] && [ "$force_update" -eq 0 ]; then
         ok_msg "Already up to date ($local_ver)."
         return 0
     fi
-
-    if [ -n "$rel_body" ]; then
-        printf '\n  %sRelease Notes:%s\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
-        awk 'NR<=14{print "    " $0}' <<< "$rel_body"
-        printf '\n'
-    fi
-
     if [ "$check_only" -eq 1 ]; then
-        if [ "$has_update" -eq 1 ]; then
-            warn_msg "Update available! Run './install.sh update' to install it."
-        fi
+        warn_msg "Update available! Run './install.sh update' to pull & rebuild Rust binary."
         return 0
     fi
-
     if [ "$assume_yes" -eq 0 ] && [ -t 0 ]; then
-        local ans=""
-        read -r -p "  ${C_VIOLET}▸ Apply update now? (preserves config, sessions & DB) [Y/n]: ${C_RESET}" ans
-        if [[ "${ans:-Y}" =~ ^[Nn]$ ]]; then
+        if ! prompt_confirm "Apply update now? (keeps .env, sessions, Vault launcher & .mongo DB)" "Y"; then
             warn_msg "Update cancelled."
             return 0
         fi
@@ -1724,328 +1374,265 @@ PY
         dirty="$(git -C "$BOT_DIR" -c core.fileMode=false status --porcelain --untracked-files=no 2>/dev/null || true)"
         if [ -n "$dirty" ]; then
             local stash_label="spector-pre-update-$(date +%Y%m%d-%H%M%S)"
-            warn_msg "Local modifications detected; saving backup in git stash ($stash_label)..."
+            warn_msg "Local modifications detected; stashing as $stash_label..."
             git -C "$BOT_DIR" -c core.fileMode=false stash push -m "$stash_label" >/dev/null 2>&1 || true
         fi
-        step_msg "Applying git update from main..."
+        step_msg "Updating source from origin/main..."
         if ! git -C "$BOT_DIR" -c core.fileMode=false checkout -B main FETCH_HEAD </dev/null >/dev/null 2>&1; then
-            if ! git -C "$BOT_DIR" -c core.fileMode=false merge --ff-only FETCH_HEAD </dev/null; then
-                err_msg "Git update failed. Check repository status in $BOT_DIR."
-                if [ "$was_running" -eq 1 ]; then
-                    restart_bot || true
-                fi
-                return 1
-            fi
+            git -C "$BOT_DIR" -c core.fileMode=false merge --ff-only FETCH_HEAD </dev/null
         fi
     else
-        local dl_url="${tarball_url:-$ARCHIVE_MAIN_URL}"
-        local tmp_dir extracted_dir
+        local dl_url="${tarball_url:-$ARCHIVE_MAIN_URL}" tmp_dir extracted_dir
         tmp_dir="$(mktemp -d)"
         TMP_FILES+=("$tmp_dir")
-        step_msg "Downloading update archive from GitHub..."
+        step_msg "Downloading source archive from GitHub..."
         if ! curl -fsSL "$dl_url" -o "$tmp_dir/update.tar.gz"; then
-            if [ "$dl_url" != "$ARCHIVE_MAIN_URL" ] && curl -fsSL "$ARCHIVE_MAIN_URL" -o "$tmp_dir/update.tar.gz"; then
-                :
+            if [ "$dl_url" != "$ARCHIVE_MAIN_URL" ]; then
+                curl -fsSL "$ARCHIVE_MAIN_URL" -o "$tmp_dir/update.tar.gz"
             else
-                err_msg "Failed to download update archive from GitHub."
-                if [ "$was_running" -eq 1 ]; then
-                    restart_bot || true
-                fi
+                err_msg "Failed to download archive from GitHub."
+                [ "$was_running" -eq 1 ] && start_bot || true
                 return 1
             fi
         fi
         tar -xzf "$tmp_dir/update.tar.gz" -C "$tmp_dir"
         extracted_dir="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d -print -quit)"
-        if [ -z "$extracted_dir" ] || [ ! -f "$extracted_dir/main.py" ] || [ ! -d "$extracted_dir/bot" ]; then
-            err_msg "Downloaded archive does not look like a valid bot release."
-            if [ "$was_running" -eq 1 ]; then
-                restart_bot || true
-            fi
+        if [ -z "$extracted_dir" ] || [ ! -d "$extracted_dir/rust/app" ]; then
+            err_msg "Downloaded archive does not contain rust/app source."
+            [ "$was_running" -eq 1 ] && start_bot || true
             return 1
         fi
 
-        step_msg "Updating bot files (keeping .env, start_bot.sh, sessions, .mongo, .venv)..."
-        for f in main.py install.sh requirements.txt README.md LICENSE VERSION .gitignore; do
-            if [ -f "$extracted_dir/$f" ]; then
-                cp -f "$extracted_dir/$f" "$BOT_DIR/$f"
-            fi
+        step_msg "Syncing updated Rust source (keeping target/, sessions/, .env, .mongo/, .bin/)..."
+        local f
+        for f in install.sh README.md LICENSE VERSION .gitignore; do
+            [ -f "$extracted_dir/$f" ] && cp -f "$extracted_dir/$f" "$BOT_DIR/$f"
         done
         if [ -d "$extracted_dir/assets" ]; then
             mkdir -p "$BOT_DIR/assets"
             cp -rf "$extracted_dir/assets/." "$BOT_DIR/assets/"
         fi
-        rm -rf "$BOT_DIR/bot.new" "$BOT_DIR/bot.old"
-        cp -rf "$extracted_dir/bot" "$BOT_DIR/bot.new"
-        if [ -d "$BOT_DIR/bot" ]; then
-            mv "$BOT_DIR/bot" "$BOT_DIR/bot.old"
-        fi
-        mv "$BOT_DIR/bot.new" "$BOT_DIR/bot"
-        rm -rf "$BOT_DIR/bot.old"
+        mkdir -p "$RUST_DIR"
+        for f in app tgcalls; do
+            if [ -d "$extracted_dir/rust/$f" ]; then
+                mkdir -p "$RUST_DIR/$f"
+                if [ "$f" = "app" ]; then
+                    rm -rf "$RUST_APP_DIR/src"
+                    cp -rf "$extracted_dir/rust/app/src" "$RUST_APP_DIR/src"
+                    cp -f "$extracted_dir/rust/app/Cargo.toml" "$RUST_APP_DIR/Cargo.toml"
+                    [ -f "$extracted_dir/rust/app/Cargo.lock" ] && cp -f "$extracted_dir/rust/app/Cargo.lock" "$RUST_APP_DIR/Cargo.lock"
+                else
+                    rm -rf "$RUST_DIR/$f.old"
+                    [ -d "$RUST_DIR/$f" ] && mv "$RUST_DIR/$f" "$RUST_DIR/$f.old"
+                    cp -rf "$extracted_dir/rust/$f" "$RUST_DIR/$f"
+                    rm -rf "$RUST_DIR/$f.old"
+                fi
+            fi
+        done
     fi
 
     chmod +x "$BOT_DIR/install.sh"
     exec "$BOT_DIR/install.sh" _post_update "$was_running"
 }
 
-manage_systemd_menu() {
-    if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
-        warn_msg "systemd is not active on this host."
+# ------------------------------------------------------------------------------
+# Full Installation, Uninstall & Interactive Control Center
+# ------------------------------------------------------------------------------
+full_install_flow() {
+    print_banner
+    print_sys_info
+
+    local was_running=0
+    if is_bot_running; then
+        if prompt_confirm "Bot is currently running. Stop it before upgrading?" "Y"; then
+            was_running=1
+            stop_bot
+        fi
+    fi
+
+    install_system_prereqs
+    build_rust_binary 0
+
+    if has_vault_launcher; then
+        ok_msg "Vault launcher already configured; skipping plain .env wizard."
+    elif [ ! -f "$ENV_FILE" ] || prompt_confirm "Configure .env bot tokens & database now?" "Y"; then
+        run_interactive_config_wizard
+    else
+        load_runtime_env
+        if is_local_mongo_uri "${MONGO_DB_URI:-}"; then
+            ensure_local_mongo_running
+        fi
+        write_launchers 0
+    fi
+
+    run_helper_login_wizard
+    run_preflight_check || true
+
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        printf '\n'
+        if prompt_confirm "Install & enable systemd service ($SERVICE_NAME) for 24/7 uptime?" "Y"; then
+            install_systemd_service
+        fi
+    fi
+
+    printf '\n'
+    if [ "$was_running" -eq 1 ] || prompt_confirm "Start the Pure Rust MusicPlayerBot now?" "Y"; then
+        start_bot
+    fi
+}
+
+uninstall_bot() {
+    print_banner
+    warn_msg "This removes the systemd unit and stops running MusicPlayerBot / local mongod processes."
+    if ! prompt_confirm "Proceed with uninstalling service & stopping processes?" "N"; then
         return 0
     fi
-    if [ -f "$SERVICE_FILE" ]; then
-        read -r -p "  Service '$SERVICE_NAME' exists. Remove it? [y/N]: " ans
-        if [[ "${ans:-}" =~ ^[Yy]$ ]]; then
-            remove_systemd_service
-        fi
-    else
-        install_and_start_systemd
+    stop_bot
+    remove_systemd_service
+    if [ -f "$MONGO_DIR/mongod.log" ]; then
+        pkill -f "$MONGO_DIR/bin/mongod" 2>/dev/null || true
     fi
+    if prompt_confirm "Also delete compiled Rust binary ($RUST_BIN)?" "N"; then
+        rm -f "$RUST_BIN"
+    fi
+    if prompt_confirm "Also delete .env and helper sessions (DESTRUCTIVE)?" "N"; then
+        rm -f "$ENV_FILE"
+        rm -rf "$SESSIONS_DIR"
+    fi
+    ok_msg "Uninstall steps completed."
 }
 
 interactive_menu() {
-    while true; do
-        clear_screen
-        local choice=""
-        if has_rich_venv; then
-            local menu_file menu_py
-            menu_file="$(mktemp)"
-            menu_py="$(mktemp --suffix=.py)"
-            TMP_FILES+=("$menu_file" "$menu_py")
-            "$VENV_DIR/bin/python" - "$BOT_DIR" "$SERVICE_NAME" "$menu_file" <<'PY'
-import sys
-from pathlib import Path
-from rich import box
-from rich.console import Console
-from rich.panel import Panel
+    while :; do
+        print_banner
+        print_sys_info
 
-console = Console()
-console.print(
-    Panel(
-        "[bold cyan]SpectorDev MusicPlayerBot[/]  [dim]|[/]  [bold white]TUI Control Center[/]\n"
-        "[dim]Automated Prerequisites  •  Config Wizard  •  Service Manager[/]",
-        border_style="bright_magenta",
-        box=box.ROUNDED,
-        width=74,
-        padding=(0, 2),
-    )
-)
-PY
-            print_sys_info
-            cat > "$menu_py" <<'PY'
-import sys
-from pathlib import Path
-from rich import box
-from rich.console import Console
-from rich.prompt import Prompt
-from rich.table import Table
+        box_top "$C_VIOLET" "Control Center (Pure Rust)"
+        local m1="1. Full Install / Rebuild Rust Bot + Configure All"
+        local m2="2. Build / Rebuild Release Binary Only (cargo build --release)"
+        local m3="3. Reconfigure Credentials & Database (.env)"
+        local m4="4. Helper Account Login / Session Setup (--login-helper)"
+        local m5="5. Start Bot      6. Stop Bot      7. Restart Bot"
+        local m6="8. Live Logs      9. Pre-flight Check (--check)"
+        local m7="10. Update from GitHub    11. Systemd Service    12. Exit"
+        box_row "$C_VIOLET" "$m1" " ${C_CYAN}${C_BOLD}1.${C_RESET} Full Install / Rebuild Rust Bot + Configure All"
+        box_row "$C_VIOLET" "$m2" " ${C_CYAN}${C_BOLD}2.${C_RESET} Build / Rebuild Release Binary Only (cargo build --release)"
+        box_row "$C_VIOLET" "$m3" " ${C_CYAN}${C_BOLD}3.${C_RESET} Reconfigure Credentials & Database (.env)"
+        box_row "$C_VIOLET" "$m4" " ${C_CYAN}${C_BOLD}4.${C_RESET} Helper Account Login / Session Setup (--login-helper)"
+        box_sep "$C_VIOLET"
+        box_row "$C_VIOLET" "$m5" " ${C_GREEN}${C_BOLD}5.${C_RESET} Start Bot      ${C_YELLOW}${C_BOLD}6.${C_RESET} Stop Bot      ${C_BLUE}${C_BOLD}7.${C_RESET} Restart Bot"
+        box_row "$C_VIOLET" "$m6" " ${C_CYAN}${C_BOLD}8.${C_RESET} Live Logs      ${C_CYAN}${C_BOLD}9.${C_RESET} Pre-flight Check (--check)"
+        box_row "$C_VIOLET" "$m7" "${C_CYAN}${C_BOLD}10.${C_RESET} Update from GitHub   ${C_CYAN}${C_BOLD}11.${C_RESET} Systemd Service   ${C_DIM}12. Exit${C_RESET}"
+        box_bottom "$C_VIOLET"
+        printf '\n'
 
-svc_exists = Path(sys.argv[1]).exists()
-menu_file = Path(sys.argv[2])
-console = Console()
-
-menu = Table(title="[bold cyan]Control Center Actions[/]", box=box.ROUNDED, border_style="bright_cyan", width=74, show_header=False, padding=(0, 2))
-menu.add_column("Key", style="bold cyan", width=4)
-menu.add_column("Action", style="white")
-menu.add_row("1", "Full Install / Repair Prerequisites & Configure")
-menu.add_row("2", "Configuration Wizard (.env, MongoDB & Helper Login)")
-menu.add_row("3", "Start / Restart Bot")
-menu.add_row("4", "Stop Bot")
-menu.add_row("5", "View Recent Logs")
-menu.add_row("6", "Remove Systemd Service" if svc_exists else "Install & Enable Systemd Service")
-menu.add_row("7", "Update Bot from GitHub")
-menu.add_row("0", "Exit")
-console.print(menu)
-console.print()
-try:
-    ans = Prompt.ask("[bold magenta]Select an option[/]", choices=["1", "2", "3", "4", "5", "6", "7", "0"], default="0")
-except (KeyboardInterrupt, EOFError):
-    ans = "0"
-menu_file.write_text(ans, encoding="utf-8")
-PY
-            "$VENV_DIR/bin/python" "$menu_py" "$SERVICE_FILE" "$menu_file" || exit 0
-            choice="$(cat "$menu_file" 2>/dev/null || echo 0)"
-        else
-            print_banner
-            print_sys_info
-            printf '  %sSelect an option:%s\n\n' "${C_BOLD}" "${C_RESET}"
-            printf '    %s1)%s Full Install / Repair Prerequisites & Configure\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
-            printf '    %s2)%s Configuration Wizard (.env & Helper Account)\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
-            printf '    %s3)%s Start / Restart Bot\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
-            printf '    %s4)%s Stop Bot\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
-            printf '    %s5)%s View Recent Logs\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
-            printf '    %s6)%s Manage Systemd Service\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
-            printf '    %s7)%s Update Bot from GitHub\n' "${C_CYAN}${C_BOLD}" "${C_RESET}"
-            printf '    %s0)%s Exit\n\n' "${C_GRAY}${C_BOLD}" "${C_RESET}"
-            read -r -p "  ${C_VIOLET}▸ Choice [1-7, 0]: ${C_RESET}" choice
-        fi
-
-        case "${choice:-}" in
-            1) full_install; break ;;
-            2) reconfigure_only; break ;;
-            3) restart_bot; read -r -p "  ${C_DIM}Press Enter to return to Control Center...${C_RESET}" _ ;;
-            4) stop_bot; read -r -p "  ${C_DIM}Press Enter to return to Control Center...${C_RESET}" _ ;;
-            5) printf '\n'; show_logs; printf '\n'; read -r -p "  ${C_DIM}Press Enter to return to Control Center...${C_RESET}" _ ;;
-            6) manage_systemd_menu; read -r -p "  ${C_DIM}Press Enter to return to Control Center...${C_RESET}" _ ;;
-            7) update_bot_cmd; read -r -p "  ${C_DIM}Press Enter to return to Control Center...${C_RESET}" _ ;;
-            0) exit 0 ;;
-            *) warn_msg "Invalid choice."; sleep 1 ;;
+        local opt=""
+        prompt_input "Select action [1-12]" "1" opt
+        case "$opt" in
+            1)  full_install_flow ;;
+            2)  install_system_prereqs; build_rust_binary 0 ;;
+            3)  run_interactive_config_wizard ;;
+            4)  run_helper_login_wizard ;;
+            5)  start_bot ;;
+            6)  stop_bot ;;
+            7)  restart_bot ;;
+            8)  show_logs ;;
+            9)  run_preflight_check ;;
+            10) update_bot_cmd ;;
+            11) manage_systemd_menu ;;
+            12|q|exit) exit 0 ;;
+            *)  warn_msg "Invalid choice: $opt" ;;
         esac
+
+        printf '\n'
+        read -r -p "  Press [Enter] to return to menu..." _ </dev/tty 2>/dev/null || break
     done
 }
 
-init_bot_paths() {
-    local script_src="${BASH_SOURCE[0]:-}"
-    local script_dir=""
-    if [ -n "$script_src" ] && [ -f "$script_src" ]; then
-        case "$script_src" in
-            /dev/fd/*|/proc/self/fd/*) script_dir="" ;;
-            *) script_dir="$(cd "$(dirname "$script_src")" && pwd)" ;;
-        esac
-    fi
+usage() {
+    cat <<EOF
+SpectorDev MusicPlayerBot (Pure Rust) — Installer & Control Script
 
-    if [ -n "$script_dir" ] && [ -f "$script_dir/main.py" ] && [ -f "$script_dir/requirements.txt" ] && [ -d "$script_dir/bot" ]; then
-        BOT_DIR="$script_dir"
-    else
-        local target_dir="${SPECTOR_INSTALL_DIR:-}"
-        if [ -z "$target_dir" ]; then
-            if [ -f "$PWD/main.py" ] && [ -f "$PWD/requirements.txt" ] && [ -d "$PWD/bot" ]; then
-                target_dir="$PWD"
-            elif [ -f "$PWD/Telegram-Bot-Spector-Music/main.py" ] && [ -d "$PWD/Telegram-Bot-Spector-Music/bot" ]; then
-                target_dir="$PWD/Telegram-Bot-Spector-Music"
-            elif [ -f "$HOME/Telegram-Bot-Spector-Music/main.py" ] && [ -d "$HOME/Telegram-Bot-Spector-Music/bot" ]; then
-                target_dir="$HOME/Telegram-Bot-Spector-Music"
-            elif [ -w "$PWD" ] && [ "$PWD" != "/" ] && [ "$PWD" != "/tmp" ]; then
-                target_dir="$PWD/Telegram-Bot-Spector-Music"
-            else
-                target_dir="$HOME/Telegram-Bot-Spector-Music"
-            fi
-        fi
+Usage: ./install.sh [command] [options]
 
-        local is_update_cmd=0
-        case "${1:-}" in
-            update|upgrade|check-update|--update) is_update_cmd=1 ;;
-        esac
-
-        if [ "$is_update_cmd" -eq 1 ] && [ -f "$target_dir/main.py" ] && [ -d "$target_dir/bot" ]; then
-            BOT_DIR="$target_dir"
-            VENV_DIR="$BOT_DIR/.venv"
-            BIN_DIR="$BOT_DIR/.bin"
-            ENV_FILE="$BOT_DIR/.env"
-            START_SCRIPT="$BOT_DIR/start_bot.sh"
-            LOG_FILE="$BOT_DIR/bot.log"
-            MONGO_DIR="$BOT_DIR/.mongo"
-            SESSIONS_DIR="$BOT_DIR/sessions"
-            ASSETS_DIR="$BOT_DIR/assets"
-            DOWNLOADS_DIR="$BOT_DIR/downloads"
-            export PATH="$BIN_DIR:$HOME/.deno/bin:$PATH"
-            cd "$BOT_DIR"
-            if [ ! -t 0 ] && { exec </dev/tty; } 2>/dev/null; then
-                :
-            fi
-            return 0
-        fi
-
-        if ! command -v git >/dev/null 2>&1; then
-            detect_os
-            step_msg "Installing git to download repository..."
-            run_pkg_install git ca-certificates </dev/null
-        fi
-
-        if [ -d "$target_dir/.git" ] && [ -f "$target_dir/main.py" ] && [ -d "$target_dir/bot" ]; then
-            step_msg "Existing repository found in $target_dir; checking updates..."
-            git -C "$target_dir" -c core.fileMode=false pull --ff-only </dev/null >/dev/null 2>&1 || true
-        elif [ -f "$target_dir/main.py" ] && [ -f "$target_dir/requirements.txt" ] && [ -d "$target_dir/bot" ]; then
-            ok_msg "Existing project directory found in $target_dir."
-        elif [ -e "$target_dir" ] && [ -n "$(ls -A "$target_dir" 2>/dev/null)" ]; then
-            err_msg "Directory '$target_dir' exists and is not a MusicPlayerBot checkout. Set SPECTOR_INSTALL_DIR or remove it."
-            exit 1
-        else
-            step_msg "Downloading Telegram-Bot-Spector-Music into $target_dir..."
-            git clone "$REPO_URL" "$target_dir" </dev/null
-        fi
-
-        if [ ! -f "$target_dir/install.sh" ]; then
-            err_msg "install.sh was not found in '$target_dir'."
-            exit 1
-        fi
-        chmod +x "$target_dir/install.sh"
-        cd "$target_dir"
-        if [ ! -t 0 ] && { exec 3</dev/tty; } 2>/dev/null; then
-            exec 3<&-
-            exec "$target_dir/install.sh" "$@" </dev/tty
-        fi
-        exec "$target_dir/install.sh" "$@"
-    fi
-
-    VENV_DIR="$BOT_DIR/.venv"
-    BIN_DIR="$BOT_DIR/.bin"
-    ENV_FILE="$BOT_DIR/.env"
-    START_SCRIPT="$BOT_DIR/start_bot.sh"
-    LOG_FILE="$BOT_DIR/bot.log"
-    MONGO_DIR="$BOT_DIR/.mongo"
-    SESSIONS_DIR="$BOT_DIR/sessions"
-    ASSETS_DIR="$BOT_DIR/assets"
-    DOWNLOADS_DIR="$BOT_DIR/downloads"
-    export PATH="$BIN_DIR:$HOME/.deno/bin:$PATH"
+Commands:
+  (no args)         Launch interactive Control Center (or full setup on fresh host)
+  setup | install   Install system deps, build Rust binary, configure .env, login helper
+  build             Install build deps & compile rust/bin/music-player-bot (--release)
+  reconfig          Re-run interactive .env & database wizard
+  session           Interactive terminal helper login (--login-helper / Session String)
+  check | verify    Run pre-flight checks (--check) & verify helper session
+  status            Show system, Rust toolchain, MongoDB & bot runtime status
+  start             Start Rust bot in background (or via systemd)
+  stop              Stop running Rust bot / systemd service
+  restart           Restart Rust bot
+  logs              Follow live bot logs
+  service           Install or remove systemd unit ($SERVICE_NAME)
+  update            Pull updates from GitHub & rebuild Rust binary [--check] [-y] [--force]
+  uninstall         Stop bot & remove systemd service
+  version           Print installed bot & Rust compiler version
+  -h | --help       Show this help
+EOF
 }
 
-main_entry() {
-    init_bot_paths "$@"
-
-    case "${1:-}" in
-        "")
-            if [ -x "$VENV_DIR/bin/python" ] && { [ -f "$ENV_FILE" ] || [ -f "$START_SCRIPT" ]; }; then
-                interactive_menu
-            else
-                full_install
-            fi
+main() {
+    local cmd="${1:-}"
+    shift || true
+    case "$cmd" in
+        _post_update) post_update_cmd "${1:-0}" ;;
+        setup|install) full_install_flow ;;
+        build)
+            print_banner
+            install_system_prereqs
+            build_rust_binary 0
             ;;
-        install)
-            full_install
+        reconfig|config)
+            print_banner
+            run_interactive_config_wizard
             ;;
-        reconfigure|config)
-            reconfigure_only
+        session|login-helper)
+            print_banner
+            run_helper_login_wizard
             ;;
-        start|restart)
-            restart_bot
-            ;;
-        stop)
-            stop_bot
-            ;;
-        systemd)
-            manage_systemd_menu
+        check|verify)
+            print_banner
+            run_preflight_check
+            load_runtime_env
+            [ -x "$RUST_BIN" ] && "$RUST_BIN" --verify-helper || true
             ;;
         status)
             print_banner
             print_sys_info
             ;;
-        logs)
-            show_logs
+        start)   start_bot ;;
+        stop)    stop_bot ;;
+        restart) restart_bot ;;
+        logs)    show_logs ;;
+        service) manage_systemd_menu ;;
+        update)  update_bot_cmd "$@" ;;
+        uninstall) uninstall_bot ;;
+        version)
+            printf 'MusicPlayerBot %s (Rust)\n' "$(get_local_version)"
+            command -v rustc >/dev/null 2>&1 && rustc --version || true
             ;;
-        update|upgrade|--update)
-            shift || true
-            update_bot_cmd "$@"
-            ;;
-        check-update)
-            shift || true
-            update_bot_cmd --check "$@"
-            ;;
-        _post_update)
-            shift || true
-            _post_update_cmd "${1:-0}"
-            ;;
-        version|--version|-v)
-            printf '%s\n' "$(get_local_version)"
-            ;;
-        --help|-h|help)
-            printf 'Usage: %s [install|reconfigure|start|restart|stop|systemd|status|logs|update|check-update|version]\n' "$0"
+        -h|--help|help) usage ;;
+        "")
+            if [ ! -t 0 ]; then
+                print_sys_info
+                usage
+                return 0
+            fi
+            if [ ! -x "$RUST_BIN" ] && [ ! -f "$ENV_FILE" ] && ! has_vault_launcher; then
+                full_install_flow
+            fi
+            interactive_menu
             ;;
         *)
-            err_msg "Unknown option: $1"
-            printf 'Usage: %s [install|reconfigure|start|restart|stop|systemd|status|logs|update|check-update|version]\n' "$0"
+            err_msg "Unknown command: $cmd"
+            usage
             exit 1
             ;;
     esac
 }
 
-main_entry "$@"
+main "$@"

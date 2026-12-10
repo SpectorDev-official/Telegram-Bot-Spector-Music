@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-label="Spector Music Bot Pure Rust Animated Banner">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#050814"/>
+      <stop offset="52%" stop-color="#0b132b"/>
+      <stop offset="100%" stop-color="#130f2d"/>
+    </linearGradient>
+    <linearGradient id="rustAccent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#fb923c"/>
+      <stop offset="50%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+    <linearGradient id="cyanViolet" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="55%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+    <radialGradient id="glowLeft" cx="20%" cy="25%" r="55%">
+      <stop offset="0%" stop-color="#f97316" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#f97316" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowRight" cx="84%" cy="72%" r="55%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="16" cy="16" r="1" fill="#334155" opacity="0.45"/>
+    </pattern>
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="340" rx="22" fill="url(#bgGrad)"/>
+  <rect width="1200" height="340" rx="22" fill="url(#grid)"/>
+  <rect width="1200" height="340" rx="22" fill="url(#glowLeft)"/>
+  <rect width="1200" height="340" rx="22" fill="url(#glowRight)"/>
+  <rect x="1.5" y="1.5" width="1197" height="337" rx="21" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Top animated accent sweep -->
+  <rect x="44" y="28" width="220" height="4" rx="2" fill="url(#rustAccent)">
+    <animate attributeName="width" values="140;280;140" dur="4.2s" repeatCount="indefinite"/>
+  </rect>
+
+  <!-- Status live pill -->
+  <g transform="translate(44, 48)">
+    <rect width="348" height="30" rx="15" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+    <circle cx="18" cy="15" r="4.5" fill="#22c55e">
+      <animate attributeName="opacity" values="1;0.3;1" dur="1.6s" repeatCount="indefinite"/>
+      <animate attributeName="r" values="4;5.8;4" dur="1.6s" repeatCount="indefinite"/>
+    </circle>
+    <text x="32" y="19.5" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="600" letter-spacing="0.4">PURE RUST ENGINE • ZERO GIL • v2.0</text>
+  </g>
+
+  <!-- Main Title & Subtitle -->
+  <text x="44" y="136" fill="#f8fafc" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="48" font-weight="800" letter-spacing="-0.8">Spector Music <tspan fill="url(#rustAccent)">Rust</tspan></text>
+  <text x="44" y="172" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="16" font-weight="500">High-Throughput Telegram Voice &amp; Video Engine • Native MTProto + WebRTC</text>
+
+  <!-- Tech Stack Pills with animated flow line -->
+  <line x1="60" y1="226" x2="730" y2="226" stroke="#1e293b" stroke-width="2" stroke-dasharray="6 6">
+    <animate attributeName="stroke-dashoffset" values="24;0" dur="1.4s" repeatCount="indefinite"/>
+  </line>
+
+  <g transform="translate(44, 208)">
+    <rect width="154" height="36" rx="10" fill="#1e1b2e" stroke="#f97316" stroke-opacity="0.6"/>
+    <text x="77" y="22.5" text-anchor="middle" fill="#fed7aa" font-family="ui-monospace, SFMono-Regular, monospace" font-size="13" font-weight="700">ferogram 0.6.8</text>
+  </g>
+  <g transform="translate(216, 208)">
+    <rect width="146" height="36" rx="10" fill="#0f1c2e" stroke="#22d3ee" stroke-opacity="0.6"/>
+    <text x="73" y="22.5" text-anchor="middle" fill="#a5f3fc" font-family="ui-monospace, SFMono-Regular, monospace" font-size="13" font-weight="700">tgcalls WebRTC</text>
+  </g>
+  <g transform="translate(380, 208)">
+    <rect width="166" height="36" rx="10" fill="#151b2e" stroke="#8b5cf6" stroke-opacity="0.6"/>
+    <text x="83" y="22.5" text-anchor="middle" fill="#ddd6fe" font-family="ui-monospace, SFMono-Regular, monospace" font-size="13" font-weight="700">Multi-Helper Pool</text>
+  </g>
+  <g transform="translate(564, 208)">
+    <rect width="152" height="36" rx="10" fill="#102124" stroke="#10b981" stroke-opacity="0.6"/>
+    <text x="76" y="22.5" text-anchor="middle" fill="#a7f3d0" font-family="ui-monospace, SFMono-Regular, monospace" font-size="13" font-weight="700">MongoDB + yt-dlp</text>
+  </g>
+
+  <!-- Right Panel: Animated Live Equalizer Card -->
+  <g transform="translate(806, 42)">
+    <rect width="350" height="256" rx="18" fill="#090f20" fill-opacity="0.92" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="24" y="34" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, monospace" font-size="11.5" font-weight="700" letter-spacing="1">LIVE VOICE ENGINE TELEMETRY</text>
+
+    <!-- Animated Waveform Bars -->
+    <g transform="translate(26, 62)" filter="url(#softGlow)">
+      <rect x="0"   y="44" width="14" height="44" rx="5" fill="url(#cyanViolet)"><animate attributeName="height" values="28;86;36;72;28" dur="1.1s" repeatCount="indefinite"/><animate attributeName="y" values="60;2;52;16;60" dur="1.1s" repeatCount="indefinite"/></rect>
+      <rect x="24"  y="22" width="14" height="66" rx="5" fill="url(#cyanViolet)"><animate attributeName="height" values="64;24;84;40;64" dur="1.3s" repeatCount="indefinite"/><animate attributeName="y" values="24;64;4;48;24" dur="1.3s" repeatCount="indefinite"/></rect>
+      <rect x="48"  y="12" width="14" height="76" rx="5" fill="url(#rustAccent)"><animate attributeName="height" values="76;34;88;28;76" dur="0.95s" repeatCount="indefinite"/><animate attributeName="y" values="12;54;0;60;12" dur="0.95s" repeatCount="indefinite"/></rect>
+      <rect x="72"  y="30" width="14" height="58" rx="5" fill="url(#rustAccent)"><animate attributeName="height" values="42;84;22;70;42" dur="1.2s" repeatCount="indefinite"/><animate attributeName="y" values="46;4;66;18;46" dur="1.2s" repeatCount="indefinite"/></rect>
+      <rect x="96"  y="8"  width="14" height="80" rx="5" fill="url(#cyanViolet)"><animate attributeName="height" values="82;26;68;86;82" dur="1.05s" repeatCount="indefinite"/><animate attributeName="y" values="6;62;20;2;6" dur="1.05s" repeatCount="indefinite"/></rect>
+      <rect x="120" y="34" width="14" height="54" rx="5" fill="url(#cyanViolet)"><animate attributeName="height" values="32;76;24;82;32" dur="1.35s" repeatCount="indefinite"/><animate attributeName="y" values="56;12;64;6;56" dur="1.35s" repeatCount="indefinite"/></rect>
+      <rect x="144" y="18" width="14" height="70" rx="5" fill="url(#rustAccent)"><animate attributeName="height" values="68;18;88;44;68" dur="1.15s" repeatCount="indefinite"/><animate attributeName="y" values="20;70;0;44;20" dur="1.15s" repeatCount="indefinite"/></rect>
+      <rect x="168" y="28" width="14" height="60" rx="5" fill="url(#rustAccent)"><animate attributeName="height" values="54;86;30;62;54" dur="1.0s" repeatCount="indefinite"/><animate attributeName="y" values="34;2;58;26;34" dur="1.0s" repeatCount="indefinite"/></rect>
+      <rect x="192" y="10" width="14" height="78" rx="5" fill="url(#cyanViolet)"><animate attributeName="height" values="74;26;86;36;74" dur="1.25s" repeatCount="indefinite"/><animate attributeName="y" values="14;62;2;52;14" dur="1.25s" repeatCount="indefinite"/></rect>
+      <rect x="216" y="32" width="14" height="56" rx="5" fill="url(#cyanViolet)"><animate attributeName="height" values="38;82;28;72;38" dur="0.9s" repeatCount="indefinite"/><animate attributeName="y" values="50;6;60;16;50" dur="0.9s" repeatCount="indefinite"/></rect>
+      <rect x="240" y="22" width="14" height="66" rx="5" fill="url(#rustAccent)"><animate attributeName="height" values="62;20;84;48;62" dur="1.18s" repeatCount="indefinite"/><animate attributeName="y" values="26;68;4;40;26" dur="1.18s" repeatCount="indefinite"/></rect>
+      <rect x="264" y="38" width="14" height="50" rx="5" fill="url(#rustAccent)"><animate attributeName="height" values="46;78;24;66;46" dur="1.08s" repeatCount="indefinite"/><animate attributeName="y" values="42;10;64;22;42" dur="1.08s" repeatCount="indefinite"/></rect>
+      <rect x="288" y="26" width="14" height="62" rx="5" fill="url(#cyanViolet)"><animate attributeName="height" values="58;28;82;38;58" dur="1.4s" repeatCount="indefinite"/><animate attributeName="y" values="30;60;6;50;30" dur="1.4s" repeatCount="indefinite"/></rect>
+    </g>
+
+    <!-- Bottom quick stats in card -->
+    <line x1="22" y1="176" x2="328" y2="176" stroke="#1e293b" stroke-width="1"/>
+    <text x="24" y="205" fill="#22d3ee" font-family="ui-monospace, SFMono-Regular, monospace" font-size="22" font-weight="800">27.7 MiB</text>
+    <text x="24" y="225" fill="#64748b" font-family="system-ui, sans-serif" font-size="11.5">Live Dual-Client RAM</text>
+
+    <text x="190" y="205" fill="#fb923c" font-family="ui-monospace, SFMono-Regular, monospace" font-size="22" font-weight="800">224x</text>
+    <text x="190" y="225" fill="#64748b" font-family="system-ui, sans-serif" font-size="11.5">Faster Cold Boot</text>
+  </g>
+
+  <!-- Attribution Footer -->
+  <text x="44" y="294" fill="#cbd5e1" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" font-weight="600">
+    Rust Rewrite &amp; Architecture by <tspan fill="#38bdf8" font-weight="700">MetixPro (@devhajmeti)</tspan>  •  SpectorDev Team
+  </text>
+</svg>

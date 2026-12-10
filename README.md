@@ -1,94 +1,175 @@
-# Spector Music Player Bot
+<div align="center">
 
-ربات پخش موزیک و ویدیو در ویس‌چت گروه‌های تلگرام با مدیریت کامل پنل مالک، سودو، صف پخش، کنترل خطی و جستجوی چندمنبعه؛ توسعه‌یافته برای تیم **SpectorDev**.
+<a href="https://github.com/SpectorDev-official/Telegram-Bot-Spector-Music">
+  <img src="assets/hero-banner.svg" alt="Spector Music Bot - Pure Rust Engine" width="100%" />
+</a>
 
-- **نویسنده:** [@SeniorAlfred](https://t.me/SeniorAlfred) | گیت‌هاب: [SeniorAlfred](https://github.com/SeniorAlfred)
-- **دیباگ و مشارکت:** [@devhajmeti](https://t.me/devhajmeti) | گیت‌هاب: [MetixPro](https://github.com/MetixPro)
-- **کانال تیم اسپکتور:** [https://t.me/SpectorDev](https://t.me/SpectorDev)
-- **گروه پشتیبانی:** [https://t.me/SpectorDevGp](https://t.me/SpectorDevGp)
+<br/><br/>
+
+[![Language: Rust](https://img.shields.io/badge/Rust-1.97%2B%20(Edition%202024)-f97316?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![MTProto: ferogram](https://img.shields.io/badge/MTProto-ferogram%200.6.8-22d3ee?style=for-the-badge&logo=telegram&logoColor=white)](https://crates.io/crates/ferogram)
+[![WebRTC: tgcalls](https://img.shields.io/badge/Voice%20%26%20Video-tgcalls%20WebRTC-8b5cf6?style=for-the-badge)](rust/tgcalls)
+[![Database: MongoDB](https://img.shields.io/badge/Database-MongoDB-10b981?style=for-the-badge&logo=mongodb&logoColor=white)](https://www.mongodb.com/)
+[![Version](https://img.shields.io/badge/Release-v2.0.0--rust-0ea5e9?style=for-the-badge)](VERSION)
+[![License: MIT](https://img.shields.io/badge/License-MIT-334155?style=for-the-badge)](LICENSE)
+
+<h3>
+  نسل جدید ربات پخش موزیک و ویدیو در ویس‌چت تلگرام — بازنویسی‌شده به‌صورت کامل با زبان <b>Rust</b>
+</h3>
+
+<p>
+  <b>معمار و توسعه‌دهنده نسخه Rust:</b>
+  <a href="https://github.com/Metixpro"><b>MetixPro</b></a>
+  (<a href="https://t.me/devhajmeti">@devhajmeti</a>)
+  &nbsp;•&nbsp;
+  <b>کانال رسمی:</b> <a href="https://t.me/SpectorDev">@SpectorDev</a>
+  &nbsp;•&nbsp;
+  <b>پشتیبانی:</b> <a href="https://t.me/SpectorDevGp">@SpectorDevGp</a>
+</p>
+
+</div>
 
 ---
 
-## امکانات اصلی
+## معرفی نسخه Pure Rust (`v2.0.0-rust`)
 
-- **پخش صوت و ویدیو در ویس‌چت:** پشتیبانی از یوتیوب، لینک مستقیم، فایل/پست تلگرام، ملودی (`MZ`) و موزیکدل (`MD`)
-- **پنل کنترل شیشه‌ای کامل:** توقف، ادامه، بی‌صدا/باصدا، تنظیم ولوم، جلو/عقب بردن پخش، تکرار خودکار (`Loop`)، صف انتظار (`Queue`) و رد کردن (`Skip`)
-- **مدیریت خودکار دستیار (Helper):** افزودن، ارتقا به ادمین ویس‌چت، شروع و بستن کامل ویس‌چت در تلگرام
-- **پنل مدیریت مالک و سودو:** آمار دقیق گروه‌ها و کاربران، همگانی ارسال/فروارد (گروه و پی‌وی)، جوین اجباری، محدودیت اعضای نصب، تنظیم کاور پیش‌فرض و مدیریت دسترسی‌ها
-- **نصب آسان سرور (`install.sh`):** رابط متنی `TUI` برای نصب تمام پیش‌نیازها (پایتون، `FFmpeg`، `Deno`، `MongoDB`)، ویزارد تنظیمات `.env`، ورود تعاملی اکانت هلپر و راه‌اندازی سرویس `systemd`
+در نسخه دوم، تمام هسته ربات از پایتون (`Kurigram` و `PyTgCalls`) به **Rust خالص** روی پشته بومی **`ferogram` + `tgcalls` + `Tokio`** مهاجرت کرده است تا بدون وابستگی به مفسر پایتون و محدودیت `GIL`، بیشترین سرعت، کمترین مصرف حافظه و بالاترین پایداری را در گروه‌های شلوغ ارائه دهد.
+
+- **استریم مستقیم صوت و ویدیو:** پخش از یوتیوب، ملودی (SoundCloud)، لینک مستقیم و فایل/پست تلگرام با `yt-dlp`، `Deno` و `FFmpeg`
+- **سامانه پیشرفته چند هلپره (`Multi-Helper`):** مدیریت چندین اکانت دستیار هم‌زمان داخل پنل مالک، ورود زنده با **کیبورد شیشه‌ای کد تایید (`OTP`) و رمز دو مرحله‌ای (`2FA`)**، واردسازی `Session String` (`ferogram` / `Pyrogram` / `Telethon`) و **Failover خودکار** به هلپر پشتیبان
+- **سطوح دسترسی سخت‌گیرانه (`Deny-by-Default RBAC`):** جداسازی دقیق نقش‌های ربات (`نویسنده > مالک > معاون > سودو فعال`) و گروه (`مالک گروه > معاون پلیر > ادمین پلیر > درخواست‌کننده`)
+- **پنل‌های تعاملی جمع‌شونده:** بستن پنل موزیک یا پنل مدیریت، پیام را پاک نمی‌کند؛ همان کارت با نام بسته‌کننده و دکمه **باز کردن پنل** ویرایش می‌شود تا با یک کلیک وضعیت زنده برگردد
+- **پاسخ‌گویی دقیق با ریپلای مستقیم:** ریپلای خودکار روی تمام دستورات کاربر با بازیابی چندمرحله‌ای خطای تاپیک یا پیام حذف‌شده
 
 ---
 
-## ساختار پروژه
+## مقایسه سرعت، حافظه و هندلینگ (Rust در برابر Python)
+
+<div align="center">
+  <img src="assets/rust-vs-python-bench.svg" alt="Rust vs Python Animated Benchmark" width="100%" />
+</div>
+
+<br/>
+
+| شاخص اندازه‌گیری‌شده (سخت‌افزار واحد `Linux x86_64`) | نسخه قدیمی (`Python`) | نسخه جدید (`Pure Rust`) | برتری نسخه Rust |
+| :--- | :--- | :--- | :--- |
+| **زمان استارتاپ سرد (`Cold Boot`)** | `1,017.5 ms` | **`4.53 ms`** | **۲۲۴× سریع‌تر** |
+| **مصرف رم زنده (`RSS`)** | `100.4 MiB` *(فقط ایمپورت قبل از اتصال)* | **`27.7 MiB`** *(با ۲ کلاینت متصل + WebRTC + Mongo)* | **۳.۶× سبک‌تر** |
+| **۱۰۰ هزار عملیات کارت UI و تایم‌لاین** | `180.28 ms` | **`13.57 ms`** *(کامپایل `-O3` و بدون GIL)* | **۱۳.۳× سریع‌تر** |
+| **حجم استقرار روی سرور** | `223.5 MiB` *(فقط `.venv` بدون OS Python)* | **`78.2 MiB`** *(تک‌باینری مستقل بدون `.venv`)* | **۲.۸۶× کم‌حجم‌تر** |
+| **تست فشار هم‌زمان (`Stress Test`)** | تک‌ریسمانی تحت قفل `GIL` | **`250` درخواست Flood `429/500` + `500` قفل در `3.27s`** | **۰ خطا / ۲۹ از ۲۹ تست موفق** |
+
+<details>
+<summary><b>مشاهده نسخه تصویر گرافیکی مقایسه کامل (PNG باکیفیت)</b></summary>
+<br/>
+<div align="center">
+  <img src="assets/benchmark-comparison.png" alt="Rust vs Python Benchmark High-DPI Card" width="96%" />
+</div>
+</details>
+
+---
+
+## معماری پردازش و سامانه چند هلپره
+
+<div align="center">
+  <img src="assets/architecture-flow.svg" alt="Spector Rust Architecture Pipeline" width="100%" />
+</div>
+
+---
+
+## ساختار مخزن
 
 ```text
-├── main.py                  # نقطهٔ ورود اجرای ربات
-├── install.sh               # اسکریپت نصب و مدیریت TUI روی سرور
-├── requirements.txt         # وابستگی‌های پایتون
-├── assets/                  # فایل‌های جانبی (تولید خودکار silence.mp3)
-└── bot/
-    ├── config.py            # تنظیمات و خواندن متغیرهای محیطی (.env)
-    ├── shared.py            # کلاینت‌ها، دیتابیس MongoDB و توابع کمکی
-    ├── core/
-    │   ├── app.py           # راه‌اندازی اصلی ربات، هلپر و PyTgCalls
-    │   └── player.py        # موتور پخش، صف انتظار و پنل شیشه‌ای
-    ├── handlers/
-    │   ├── controls.py      # دستورات ویس‌چت، کنترل صدا و پنل پخش
-    │   ├── search.py        # جستجو، دانلود و پخش یوتیوب/ملودی/موزیکدل
-    │   ├── owner.py         # پنل مالک/سودو، جوین اجباری و همگانی
-    │   └── help.py          # منوهای راهنما
-    └── texts/
-        └── admin_help.py    # متن‌های راهنمای مدیریتی
+├── install.sh                       # اسکریپت نصب، کامپایل Rust و کنترل سنتر سرور لینوکس
+├── VERSION                          # شناسه نسخه فعلی (v2.0.0-rust)
+├── LICENSE                          # مجوز انتشار MIT
+├── assets/
+│   ├── hero-banner.svg              # بنر متحرک صفحه معرفی
+│   ├── rust-vs-python-bench.svg     # نمودار متحرک بنچمارک Rust vs Python
+│   ├── architecture-flow.svg        # دیاگرام متحرک معماری و Multi-Helper
+│   ├── benchmark-comparison.png     # کارت گرافیکی بنچمارک
+│   └── silence.mp3                  # فایل سکوت جهت باز نگه داشتن ویس‌چت
+└── rust/
+    ├── tgcalls/                     # هسته تماس صوتی و تصویری WebRTC بومی
+    └── app/
+        ├── Cargo.toml               # وابستگی‌های خالص Rust (بدون Python / PyO3)
+        ├── Cargo.lock               # نسخه قفل‌شده وابستگی‌ها
+        └── src/
+            ├── main.rs              # نقطه ورود، اتصال هم‌زمان ربات و هلپرها، آرگومان‌های CLI
+            ├── config.rs            # بارگذاری امن .env و تنظیمات مسیرها
+            ├── db.rs                # مدل‌ها و عملیات MongoDB (گروه‌ها، کاربران، چند هلپره)
+            ├── state.rs             # وضعیت زنده پخش، قفل‌های چت و کش هلپرها
+            ├── helpers.rs           # پنل مدیریت هلپرها، ورود OTP/2FA، سشن و Failover
+            ├── bot_api.rs           # کلاینت Bot API با پشتیبانی Rich HTML، ریپلای و بازیابی خطا
+            ├── session_migrate.rs   # تبدیل خودکار سشن‌های Pyrogram/Telethon به ferogram
+            ├── media.rs             # موتور جستجو و دانلود غیرمسدودکننده (yt-dlp + ffprobe)
+            ├── telegram_helpers.rs  # هماهنگ‌کننده پخش، مانیتور ویس‌چت و مجوزهای گروه
+            ├── format.rs / texts.rs / markups.rs / emoji.rs
+            ├── stress_tests.rs      # مجموعه تست فشار هم‌زمان و تزریق خطای Flood
+            └── handlers/
+                ├── player.rs        # نصب گروه، تنظیمات، پخش فایل و کنترل پنل شیشه‌ای
+                ├── controls.rs      # مکث، ادامه، صدا، جابه‌جایی، پینگ، آیدی و بستن/بازگشایی پنل
+                ├── search.rs        # جستجوی یوتیوب، ملودی، موزیکدل و پخش لینک مستقیم
+                ├── owner.rs         # پنل مالک/معاون/سودو، جوین اجباری و ارسال همگانی
+                └── help.rs          # پنل راهنمای دسته‌بندی‌شده
 ```
 
 ---
 
-## نصب سریع روی سرور (لینوکس)
+## نصب سریع روی سرور لینوکس
+
+روی توزیع‌های **Ubuntu / Debian / RHEL / Fedora / Arch** (معماری `x86_64` و `aarch64`):
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/SpectorDev-official/Telegram-Bot-Spector-Music/main/install.sh)
 ```
 
-این دستور به‌صورت خودکار مخزن را دریافت کرده و تمام مراحل نصب و تنظیمات زیر را انجام می‌دهد:
-1. نصب پیش‌نیازهای سیستم (`Python >= 3.10`، `FFmpeg`، `FFprobe`، `gcc`، `Deno` و ابزارهای ساخت)
-2. ساخت محیط مجازی `.venv` و نصب کتابخانه‌های [requirements.txt](requirements.txt)
-3. اجرای ویزارد تعاملی برای دریافت و اعتبارسنجی `API_ID`، `API_HASH`، `BOT_TOKEN`، `SUDO_ID`، `LOG_GROUP_ID`، تنظیم `MongoDB` (محلی یا ریموت) و ورود اکانت هلپر (`Phone + OTP + 2FA` یا `SESSION_STRING`)
-4. تولید فایل‌های `.env` و `start_bot.sh` و راه‌اندازی ربات به‌صورت سرویس `systemd` یا در پس‌زمینه
+مراحل خودکار اسکریپت `install.sh`:
+1. **پیش‌نیازهای بومی و رسانه:** نصب `build-essential`، `cmake`، `clang`، `pkg-config`، `FFmpeg`/`FFprobe`، باینری مستقل `yt-dlp` و `Deno` در مسیر `.bin/`
+2. **زنجیره ابزار و کامپایل Rust:** بررسی یا نصب خودکار `Rust >= 1.97` و کامپایل باینری بهینه (`cargo build --release --locked`) در `rust/bin/music-player-bot`
+3. **پیکربندی تعاملی و دیتابیس:** راه‌اندازی **MongoDB** پورتابل (با تشخیص خودکار `AVX` / بدون نیاز به `AVX` در سرورهای اقتصادی)، ساخت امن `.env` با اعتبارسنجی آنلاین توکن ربات
+4. **اتصال هلپر و سرویس پایدار:** ورود تعاملی اکانت دستیار از ترمینال (`--login-helper`) یا افزودن مستقیم از پنل مالک تلگرام، به همراه نصب سرویس `systemd` (`spector-music-bot`)
 
-### دستورات مدیریت پس از نصب
-
-در مسیر پوشهٔ پروژه (`Telegram-Bot-Spector-Music`) می‌توانید از دستورات زیر استفاده کنید:
+<details>
+<summary><b>دستورات مدیریت پس از نصب (`install.sh`)</b></summary>
 
 ```bash
 cd Telegram-Bot-Spector-Music
-./install.sh            # باز کردن کنترل سنتر TUI
-./install.sh status      # نمایش وضعیت سیستم و ربات
-./install.sh logs        # مشاهدهٔ آخرین لاگ‌های ربات
-./install.sh restart     # راه‌اندازی مجدد ربات
-./install.sh stop        # توقف ربات
-./install.sh update      # بررسی و نصب نسخهٔ جدید از گیت‌هاب
-./install.sh reconfigure # ویرایش تنظیمات .env یا تغییر اکانت هلپر
+./install.sh            # باز کردن کنترل سنتر تعاملی
+./install.sh status     # نمایش وضعیت سیستم، Rust، MongoDB و PID زنده
+./install.sh build      # کامپایل مجدد نسخه بهینه Rust
+./install.sh check      # تست کامل ابزارها، سشن‌ها و دیتابیس
+./install.sh session    # ورود یا جایگزینی سشن اکانت هلپر
+./install.sh logs       # مشاهده زنده لاگ‌ها
+./install.sh restart    # راه‌اندازی مجدد سرویس
+./install.sh update     # دریافت آپدیت گیتهاب و کامپایل خودکار
 ```
 
+</details>
+
+<details>
+<summary><b>راهنمای سریع دستورات ربات در گروه و پی‌وی</b></summary>
+
+| دستور (فارسی / انگلیسی) | کاربرد |
+| :--- | :--- |
+| `نصب` / `حذف نصب` | فعال‌سازی یا حذف ربات در گروه (نیازمند ادمین کامل) |
+| `پخش <نام یا لینک>` / `play` | جستجوی چندمنبعه (یوتیوب، ملودی، جستجوی سریع) یا پخش روی ریپلای فایل |
+| `شروع کال` / `بستن کال` | ورود به ویس‌چت یا خروج کامل هلپر |
+| `مکث` / `ادامه` / `توقف` | توقف موقت، ادامه یا توقف کامل و پاک‌سازی صف |
+| `صدا <0..200>` / `میوت` / `باصدا` | تنظیم بلندی صدا و قطع/وصل صدای ربات |
+| `جلو <ثانیه>` / `عقب <ثانیه>` | جابه‌جایی زمان پخش فعلی |
+| `صف` / `بعدی` / `تکرار روشن` | مشاهده صف، رفتن به ترک بعد و تکرار خودکار |
+| `پینگ` / `آیدی` / `تنظیمات` | بررسی تاخیر لحظه‌ای، کارت مشخصات با دکمه کپی آیدی و پنل گروه |
+| `پنل` / `مدیریت` / `پنل مالک` | باز کردن پنل مدیریت، هلپرها، جوین اجباری و ارسال همگانی |
+
+</details>
+
 ---
 
-## بروزرسانی به نسخهٔ جدید (Update)
+## سازندگان و لایسنس
 
-هر زمان نسخهٔ جدیدی در گیت‌هاب منتشر شود، بدون از دست رفتن تنظیمات (`.env` / `start_bot.sh`)، نشست‌های تلگرام (`sessions/`)، دیتابیس (`.mongo/`) و محیط مجازی (`.venv`) می‌توانید ربات را به‌سادگی بروزرسانی کنید:
+- **بازنویسی کامل به Rust، معماری جدید و بهینه‌سازی:** [**Mahdi Toossi (`MetixPro`)**](https://github.com/Metixpro) • تلگرام: [@devhajmeti](https://t.me/devhajmeti)
+- **تیم و کانال رسمی اسپکتور:** [SpectorDev](https://t.me/SpectorDev) • گروه پشتیبانی: [SpectorDevGp](https://t.me/SpectorDevGp)
+- **پیشینه پروژه:** نسخه اولیه پایتون پیش‌تر توسط [SeniorAlfred](https://github.com/SeniorAlfred) منتشر شده بود و در نسخه `v2.0.0-rust` به‌طور کامل بازطراحی و به Rust منتقل شد.
 
-- **از داخل پوشهٔ ربات:**
-  ```bash
-  ./install.sh update --check   # بررسی وجود نسخهٔ جدید بدون تغییر فایل‌ها
-  ./install.sh update           # دریافت آخرین نسخه از گیت‌هاب، آپدیت وابستگی‌ها و ری‌استارت خودکار
-  ```
-- **از طریق منوی `TUI`:** دستور `./install.sh` را اجرا کرده و گزینهٔ **`7) Update Bot from GitHub`** را انتخاب کنید.
-- **بروزرسانی تک‌خطی مستقیم از گیت‌هاب (مناسب حتی برای نسخه‌های قدیمی‌تر مثل `v1.0.0`):**
-  ```bash
-  bash <(curl -fsSL https://raw.githubusercontent.com/SpectorDev-official/Telegram-Bot-Spector-Music/main/install.sh) update
-  ```
-
----
-
-## مجوز
-
-این پروژه تحت مجوز [MIT](LICENSE) منتشر شده است؛ کپی‌رایت و حقوق معنوی متعلق به تیم **SpectorDev** می‌باشد.
+این پروژه تحت مجوز **[MIT](LICENSE)** منتشر شده است.
