@@ -351,7 +351,9 @@ print_sys_info() {
 
     local_ver="$(get_local_version)"
     if command -v rustc >/dev/null 2>&1; then
-        rust_ver="$(rustc --version 2>/dev/null | awk '{print $2}')"
+        rust_ver="rustc $(rustc --version 2>/dev/null | awk '{print $2}')"
+    elif [ -x "$RUST_BIN" ]; then
+        rust_ver="prebuilt-bin"
     fi
     if command -v ffmpeg >/dev/null 2>&1; then
         ff_ver="$(ffmpeg -version 2>/dev/null | awk 'NR==1{print $3}' | cut -d'-' -f1)"
@@ -399,7 +401,7 @@ print_sys_info() {
 
     local r1="OS / Arch : ${OS_PRETTY:0:46} (${ARCH})"
     local r2="Version   : $(printf '%-16s' "$local_ver") Rust Bin : $bin_state"
-    local r3="Rustc     : $(printf '%-16s' "$rust_ver") FFmpeg   : $ff_ver"
+    local r3="Toolchain : $(printf '%-16s' "$rust_ver") FFmpeg   : $ff_ver"
     local r4="yt-dlp    : $(printf '%-16s' "$ytdlp_ver") JS       : $js_ver"
     local r5="MongoDB   : $mongo_state"
     local r6="Config    : $cfg_state"
@@ -716,6 +718,67 @@ obtain_rust_binary() {
     build_rust_binary 0
 }
 
+sync_repo_tree_preserve_data() {
+    local target="$1"
+    detect_os
+    if ! command -v curl >/dev/null 2>&1 && ! command -v git >/dev/null 2>&1; then
+        run_pkg_install curl git tar ca-certificates
+    fi
+
+    if [ -d "$target/.git" ] && command -v git >/dev/null 2>&1; then
+        step_msg "Syncing existing repository in $target with origin/main..."
+        local dirty=""
+        dirty="$(git -C "$target" -c core.fileMode=false status --porcelain --untracked-files=no 2>/dev/null || true)"
+        if [ -n "$dirty" ]; then
+            git -C "$target" -c core.fileMode=false stash push -m "spector-auto-upgrade-$(date +%Y%m%d-%H%M%S)" >/dev/null 2>&1 || true
+        fi
+        if git -C "$target" fetch "$REPO_URL" main --tags --force </dev/null >/dev/null 2>&1; then
+            if git -C "$target" -c core.fileMode=false checkout -B main FETCH_HEAD </dev/null >/dev/null 2>&1; then
+                chmod +x "$target/install.sh"
+                return 0
+            fi
+        fi
+    fi
+
+    if ! command -v curl >/dev/null 2>&1; then
+        run_pkg_install curl tar ca-certificates
+    fi
+    local tmp_dir extracted_dir
+    tmp_dir="$(mktemp -d)"
+    TMP_FILES+=("$tmp_dir")
+    step_msg "Downloading latest repository files into $target (keeping .env, sessions, .mongo)..."
+    curl -fsSL "$ARCHIVE_MAIN_URL" -o "$tmp_dir/repo.tar.gz"
+    tar -xzf "$tmp_dir/repo.tar.gz" -C "$tmp_dir"
+    extracted_dir="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+    if [ -z "$extracted_dir" ] || [ ! -f "$extracted_dir/install.sh" ]; then
+        err_msg "Failed to download repository archive from $ARCHIVE_MAIN_URL."
+        return 1
+    fi
+
+    mkdir -p "$target"
+    local f
+    for f in install.sh README.md LICENSE VERSION .gitignore; do
+        [ -f "$extracted_dir/$f" ] && cp -f "$extracted_dir/$f" "$target/$f"
+    done
+    if [ -d "$extracted_dir/assets" ]; then
+        mkdir -p "$target/assets"
+        cp -rf "$extracted_dir/assets/." "$target/assets/"
+    fi
+    if [ -d "$extracted_dir/rust" ]; then
+        mkdir -p "$target/rust"
+        for f in app tgcalls; do
+            if [ -d "$extracted_dir/rust/$f" ]; then
+                rm -rf "$target/rust/$f.old"
+                [ -d "$target/rust/$f" ] && mv "$target/rust/$f" "$target/rust/$f.old"
+                cp -rf "$extracted_dir/rust/$f" "$target/rust/$f"
+                rm -rf "$target/rust/$f.old"
+            fi
+        done
+    fi
+    chmod +x "$target/install.sh"
+    return 0
+}
+
 build_rust_binary() {
     local skip_if_present="${1:-0}"
     if [ "$skip_if_present" -eq 1 ] && [ -x "$RUST_BIN" ]; then
@@ -723,12 +786,11 @@ build_rust_binary() {
         return 0
     fi
     if [ ! -f "$RUST_APP_DIR/Cargo.toml" ]; then
-        if [ -x "$RUST_BIN" ]; then
-            ok_msg "Prebuilt Rust binary present at $RUST_BIN."
-            return 0
+        step_msg "Rust source not present locally; fetching latest source from GitHub..."
+        if ! sync_repo_tree_preserve_data "$BOT_DIR" || [ ! -f "$RUST_APP_DIR/Cargo.toml" ]; then
+            err_msg "Rust source not found at $RUST_APP_DIR/Cargo.toml."
+            return 1
         fi
-        err_msg "Rust source not found at $RUST_APP_DIR/Cargo.toml and no binary at $RUST_BIN."
-        exit 1
     fi
 
     install_native_build_deps
@@ -1282,11 +1344,11 @@ restart_bot() {
 
 show_logs() {
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
-        step_msg "Showing systemd journal for $SERVICE_NAME (Ctrl+C to exit)..."
-        $SUDO journalctl -u "$SERVICE_NAME" -n 60 -f
+        step_msg "Showing systemd journal for $SERVICE_NAME (Ctrl+C to stop viewing logs)..."
+        ( trap 'exit 0' INT; $SUDO journalctl -u "$SERVICE_NAME" -n 60 -f ) || true
     elif [ -f "$LOG_FILE" ]; then
-        step_msg "Tailing $LOG_FILE (Ctrl+C to exit)..."
-        tail -n 60 -f "$LOG_FILE"
+        step_msg "Tailing $LOG_FILE (Ctrl+C to stop viewing logs)..."
+        ( trap 'exit 0' INT; tail -n 60 -f "$LOG_FILE" ) || true
     else
         warn_msg "No log file found at $LOG_FILE."
     fi
@@ -1612,26 +1674,26 @@ interactive_menu() {
         print_sys_info
 
         box_top "$C_VIOLET" "Control Center (Pure Rust)"
-        local m1="1. Full Install / Rebuild Rust Bot + Configure All"
-        local m2="2. Build / Rebuild Release Binary Only (cargo build --release)"
-        local m3="3. Reconfigure Credentials & Database (.env)"
-        local m4="4. Helper Account Login / Session Setup (--login-helper)"
-        local m5="5. Start Bot      6. Stop Bot      7. Restart Bot"
-        local m6="8. Live Logs      9. Pre-flight Check (--check)"
-        local m7="10. Update from GitHub    11. Systemd Service    12. Exit"
-        box_row "$C_VIOLET" "$m1" " ${C_CYAN}${C_BOLD}1.${C_RESET} Full Install / Rebuild Rust Bot + Configure All"
-        box_row "$C_VIOLET" "$m2" " ${C_CYAN}${C_BOLD}2.${C_RESET} Build / Rebuild Release Binary Only (cargo build --release)"
+        local m1=" 1. Full Install / Reinstall Bot + Configure All"
+        local m2=" 2. Build / Rebuild Release Binary (cargo build --release)"
+        local m3=" 3. Reconfigure Credentials & Database (.env)"
+        local m4=" 4. Helper Account Login / Session Setup (--login-helper)"
+        local m5=" 5. Start Bot       6. Stop Bot       7. Restart Bot"
+        local m6=" 8. Live Logs       9. Pre-flight Check (--check)"
+        local m7="10. Update Source  11. Systemd Service 12. Exit"
+        box_row "$C_VIOLET" "$m1" " ${C_CYAN}${C_BOLD}1.${C_RESET} Full Install / Reinstall Bot + Configure All"
+        box_row "$C_VIOLET" "$m2" " ${C_CYAN}${C_BOLD}2.${C_RESET} Build / Rebuild Release Binary (cargo build --release)"
         box_row "$C_VIOLET" "$m3" " ${C_CYAN}${C_BOLD}3.${C_RESET} Reconfigure Credentials & Database (.env)"
         box_row "$C_VIOLET" "$m4" " ${C_CYAN}${C_BOLD}4.${C_RESET} Helper Account Login / Session Setup (--login-helper)"
         box_sep "$C_VIOLET"
-        box_row "$C_VIOLET" "$m5" " ${C_GREEN}${C_BOLD}5.${C_RESET} Start Bot      ${C_YELLOW}${C_BOLD}6.${C_RESET} Stop Bot      ${C_BLUE}${C_BOLD}7.${C_RESET} Restart Bot"
-        box_row "$C_VIOLET" "$m6" " ${C_CYAN}${C_BOLD}8.${C_RESET} Live Logs      ${C_CYAN}${C_BOLD}9.${C_RESET} Pre-flight Check (--check)"
-        box_row "$C_VIOLET" "$m7" "${C_CYAN}${C_BOLD}10.${C_RESET} Update from GitHub   ${C_CYAN}${C_BOLD}11.${C_RESET} Systemd Service   ${C_DIM}12. Exit${C_RESET}"
+        box_row "$C_VIOLET" "$m5" " ${C_GREEN}${C_BOLD}5.${C_RESET} Start Bot       ${C_YELLOW}${C_BOLD}6.${C_RESET} Stop Bot       ${C_BLUE}${C_BOLD}7.${C_RESET} Restart Bot"
+        box_row "$C_VIOLET" "$m6" " ${C_CYAN}${C_BOLD}8.${C_RESET} Live Logs       ${C_CYAN}${C_BOLD}9.${C_RESET} Pre-flight Check (--check)"
+        box_row "$C_VIOLET" "$m7" "${C_CYAN}${C_BOLD}10.${C_RESET} Update Source  ${C_CYAN}${C_BOLD}11.${C_RESET} Systemd Service ${C_DIM}12. Exit${C_RESET}"
         box_bottom "$C_VIOLET"
         printf '\n'
 
         local opt=""
-        prompt_input "Select action [1-12]" "1" opt
+        prompt_input "Select action [1-12]" "12" opt
         case "$opt" in
             1)  full_install_flow ;;
             2)  install_system_prereqs; build_rust_binary 0 ;;
@@ -1644,24 +1706,31 @@ interactive_menu() {
             9)  run_preflight_check ;;
             10) update_bot_cmd ;;
             11) manage_systemd_menu ;;
-            12|q|exit) exit 0 ;;
+            12|q|Q|exit|quit)
+                ok_msg "Returned to shell. Manage anytime with: $BOT_DIR/install.sh"
+                exit 0
+                ;;
             *)  warn_msg "Invalid choice: $opt" ;;
         esac
 
         printf '\n'
-        read -r -p "  Press [Enter] to return to menu..." _ </dev/tty 2>/dev/null || break
+        local next_step=""
+        read -r -p "  Press [Enter] for menu or type 'q' to exit to shell: " next_step </dev/tty 2>/dev/null || break
+        if [[ "${next_step:-}" =~ ^[Qq]$ ]]; then
+            exit 0
+        fi
     done
 }
 
 usage() {
     cat <<EOF
-SpectorDev MusicPlayerBot (Pure Rust) — Installer & Control Script
+SpectorDev MusicPlayerBot (Pure Rust) - Installer & Control Script
 
 Usage: ./install.sh [command] [options]
 
 Commands:
   (no args)         Launch interactive Control Center (or full setup on fresh host)
-  setup | install   Install system deps, build Rust binary, configure .env, login helper
+  setup | install   Install system deps, setup Rust binary, configure .env, login helper
   build             Install build deps & compile rust/bin/music-player-bot (--release)
   reconfig          Re-run interactive .env & database wizard
   session           Interactive terminal helper login (--login-helper / Session String)
@@ -1681,45 +1750,24 @@ EOF
 
 bootstrap_repo_if_needed() {
     local target="$BOT_DIR"
-    if [ -f "$target/install.sh" ] && { [ -f "$target/rust/app/Cargo.toml" ] || [ -f "$target/VERSION" ] || [ -f "$target/main.py" ]; }; then
+    if [ -f "$target/install.sh" ] && [ -f "$target/rust/app/Cargo.toml" ] && [ -f "$target/VERSION" ]; then
         return 0
     fi
 
-    detect_os
-    if ! command -v curl >/dev/null 2>&1 && ! command -v git >/dev/null 2>&1; then
-        run_pkg_install curl git tar ca-certificates
-    fi
-
-    step_msg "Bootstrapping SpectorDev MusicPlayerBot repository into $target..."
-    mkdir -p "$(dirname "$target")"
-
-    if command -v git >/dev/null 2>&1; then
-        rm -rf "$target"
-        if git clone --depth 1 "$REPO_URL" "$target"; then
-            chmod +x "$target/install.sh"
+    # Existing legacy installation or fresh host: upgrade/clone cleanly preserving .env, sessions & .mongo
+    if [ -d "$target" ] && { [ -f "$target/main.py" ] || [ -f "$target/.env" ]; }; then
+        if sync_repo_tree_preserve_data "$target"; then
             cd "$target"
             exec "$target/install.sh" "$@"
         fi
+        return 0
     fi
 
-    if ! command -v curl >/dev/null 2>&1; then
-        run_pkg_install curl tar ca-certificates
+    if sync_repo_tree_preserve_data "$target"; then
+        cd "$target"
+        exec "$target/install.sh" "$@"
     fi
-    local tmp_dir extracted_dir
-    tmp_dir="$(mktemp -d)"
-    TMP_FILES+=("$tmp_dir")
-    curl -fsSL "$ARCHIVE_MAIN_URL" -o "$tmp_dir/repo.tar.gz"
-    tar -xzf "$tmp_dir/repo.tar.gz" -C "$tmp_dir"
-    extracted_dir="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d -print -quit)"
-    if [ -z "$extracted_dir" ] || [ ! -f "$extracted_dir/install.sh" ]; then
-        err_msg "Failed to download repository archive from $ARCHIVE_MAIN_URL."
-        exit 1
-    fi
-    rm -rf "$target"
-    mv "$extracted_dir" "$target"
-    chmod +x "$target/install.sh"
-    cd "$target"
-    exec "$target/install.sh" "$@"
+    exit 1
 }
 
 main() {
@@ -1773,8 +1821,12 @@ main() {
                 usage
                 return 0
             fi
-            if [ ! -x "$RUST_BIN" ] && [ ! -f "$ENV_FILE" ] && ! has_vault_launcher; then
+            if [ ! -x "$RUST_BIN" ] || { [ ! -f "$ENV_FILE" ] && ! has_vault_launcher; }; then
                 full_install_flow
+                printf '\n'
+                ok_msg "Setup complete! Open control center anytime: $BOT_DIR/install.sh"
+                ok_msg "Useful commands: ./install.sh status | ./install.sh logs | ./install.sh restart"
+                return 0
             fi
             interactive_menu
             ;;
