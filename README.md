@@ -121,30 +121,38 @@
 روی توزیع‌های **Ubuntu / Debian / RHEL / Fedora / Arch** (معماری `x86_64` و `aarch64`):
 
 ```bash
+# نصب سریع و اجرای کنترل سنتر:
 bash <(curl -fsSL https://raw.githubusercontent.com/SpectorDev-official/Telegram-Bot-Spector-Music/main/install.sh)
+
+# اجرای مستقیم دستورات از راه دور با -- :
+bash <(curl -fsSL https://raw.githubusercontent.com/SpectorDev-official/Telegram-Bot-Spector-Music/main/install.sh) -- --update
+bash <(curl -fsSL https://raw.githubusercontent.com/SpectorDev-official/Telegram-Bot-Spector-Music/main/install.sh) -- --uninstall --purge
 ```
 
 مراحل خودکار اسکریپت `install.sh`:
-1. **پیش‌نیازهای بومی و رسانه:** نصب `build-essential`، `cmake`، `clang`، `pkg-config`، `FFmpeg`/`FFprobe`، باینری مستقل `yt-dlp` و `Deno` در مسیر `.bin/`
-2. **زنجیره ابزار و کامپایل Rust:** بررسی یا نصب خودکار `Rust >= 1.97` و کامپایل باینری بهینه (`cargo build --release --locked`) در `rust/bin/music-player-bot`
+1. **پیش‌نیازهای بومی و رسانه:** نصب ابزارهای پایه، `FFmpeg`/`FFprobe`، باینری مستقل `yt-dlp` و `Deno` در مسیر `.bin/`
+2. **باینری آماده یا کامپایل بومی Rust:** دریافت باینری بهینه `x86_64` از Release (یا کامپایل خودکار `cargo build --release --locked` با `Rust >= 1.97` در `rust/bin/music-player-bot`)
 3. **پیکربندی تعاملی و دیتابیس:** راه‌اندازی **MongoDB** پورتابل (با تشخیص خودکار `AVX` / بدون نیاز به `AVX` در سرورهای اقتصادی)، ساخت امن `.env` با اعتبارسنجی آنلاین توکن ربات
 4. **اتصال هلپر و سرویس پایدار:** ورود تعاملی اکانت دستیار از ترمینال (`--login-helper`) یا افزودن مستقیم از پنل مالک تلگرام، به همراه نصب سرویس `systemd` (`spector-music-bot`)
 
-<details>
-<summary><b>دستورات مدیریت پس از نصب (`install.sh`)</b></summary>
+<details open>
+<summary><b>دستورات مدیریت پس از نصب (<code>install.sh</code> با پرچم‌های <code>--</code>)</b></summary>
 
 ```bash
 cd Telegram-Bot-Spector-Music
-./install.sh            # باز کردن کنترل سنتر تعاملی
-./install.sh status     # نمایش وضعیت سیستم، Rust، MongoDB و PID زنده
-./install.sh build      # کامپایل مجدد نسخه بهینه Rust
-./install.sh check      # تست کامل ابزارها، سشن‌ها و دیتابیس
-./install.sh session    # ورود یا جایگزینی سشن اکانت هلپر
-./install.sh logs       # مشاهده زنده لاگ‌ها
-./install.sh restart    # راه‌اندازی مجدد سرویس
-./install.sh update     # دریافت آپدیت گیتهاب و کامپایل خودکار
-./install.sh uninstall  # حذف نرم سرویس یا پاک‌سازی کامل (--purge)
+./install.sh                      # باز کردن کنترل سنتر تعاملی
+./install.sh --status             # نمایش وضعیت سیستم، Rust، MongoDB و PID زنده
+./install.sh --build              # کامپایل مجدد نسخه بهینه Rust
+./install.sh --check              # تست کامل ابزارها، سشن‌ها و دیتابیس
+./install.sh --session            # ورود یا جایگزینی سشن اکانت هلپر
+./install.sh --logs               # مشاهده زنده لاگ‌ها
+./install.sh --restart            # راه‌اندازی مجدد سرویس
+./install.sh --update             # دریافت آخرین آپدیت از GitHub (بدون کامپایل اضافی در تغییرات اسکریپت)
+./install.sh --uninstall          # حذف نرم سرویس و باینری (حفظ .env، سشن‌ها و دیتابیس)
+./install.sh --uninstall --purge  # پاک‌سازی کامل پروژه، سشن‌ها، دیتابیس و سرویس systemd
 ```
+
+*(برای سازگاری با نسخه‌های قبلی، اجرای دستورات بدون `--` مانند `./install.sh --status` و `./install.sh status` هر دو پشتیبانی می‌شوند.)*
 
 </details>
 

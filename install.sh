@@ -16,9 +16,11 @@ SERVICE_NAME="spector-music-bot"
 MIN_RUST_MAJOR=1
 MIN_RUST_MINOR=97
 
+SCRIPT_STDIN_PIPED=0
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 else
+    [ -z "${BASH_SOURCE[0]:-}" ] && SCRIPT_STDIN_PIPED=1
     SCRIPT_DIR="$(pwd)"
 fi
 
@@ -49,6 +51,7 @@ ENV_FILE="$BOT_DIR/.env"
 START_RUST_SCRIPT="$BOT_DIR/start_bot_rust.sh"
 START_COMPAT_SCRIPT="$BOT_DIR/start_bot.sh"
 LOG_FILE="$BOT_DIR/rust_bot.log"
+COMMIT_FILE="$BOT_DIR/.spector_commit"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 
 export PATH="$BIN_DIR:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
@@ -118,6 +121,17 @@ ok_msg()   { printf '  %s✔%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
 warn_msg() { printf '  %s⚠%s %s\n' "$C_YELLOW" "$C_RESET" "$*"; }
 err_msg()  { printf '  %s✖%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; }
 
+has_tty() {
+    [ -t 0 ] && return 0
+    { exec 9</dev/tty; } 2>/dev/null || return 1
+    exec 9<&-
+    return 0
+}
+
+use_dev_tty_input() {
+    [ "$SCRIPT_STDIN_PIPED" -eq 1 ] && [ ! -t 0 ] && has_tty
+}
+
 prompt_input() {
     local label="$1" default_val="${2:-}" out_var="$3" secret="${4:-0}" raw=""
     if [ -n "$default_val" ]; then
@@ -129,11 +143,21 @@ prompt_input() {
     else
         printf '  %s▸ %s: %s' "$C_VIOLET" "$label" "$C_RESET"
     fi
-    if [ "$secret" = "1" ]; then
-        IFS= read -rs raw
-        printf '\n'
+    local read_rc=0
+    if use_dev_tty_input; then
+        if [ "$secret" = "1" ]; then
+            IFS= read -rs raw </dev/tty || read_rc=$?
+            printf '\n'
+        else
+            IFS= read -r raw </dev/tty || read_rc=$?
+        fi
     else
-        IFS= read -r raw
+        if [ "$secret" = "1" ]; then
+            IFS= read -rs raw || read_rc=$?
+            printf '\n'
+        else
+            IFS= read -r raw || read_rc=$?
+        fi
     fi
     raw="${raw#"${raw%%[![:space:]]*}"}"
     raw="${raw%"${raw##*[![:space:]]}"}"
@@ -141,6 +165,7 @@ prompt_input() {
         raw="$default_val"
     fi
     printf -v "$out_var" '%s' "$raw"
+    [ "$read_rc" -eq 0 ] || [ -n "$raw" ]
 }
 
 prompt_confirm() {
@@ -150,9 +175,16 @@ prompt_confirm() {
     else
         printf '  %s▸ %s [y/N]: %s' "$C_VIOLET" "$question" "$C_RESET"
     fi
-    if ! IFS= read -r ans; then
-        ans="$default_ans"
-        printf '%s\n' "$ans"
+    if use_dev_tty_input; then
+        if ! IFS= read -r ans </dev/tty; then
+            ans="$default_ans"
+            printf '%s\n' "$ans"
+        fi
+    else
+        if ! IFS= read -r ans; then
+            ans="$default_ans"
+            printf '%s\n' "$ans"
+        fi
     fi
     ans="${ans#"${ans%%[![:space:]]*}"}"
     ans="${ans%"${ans##*[![:space:]]}"}"
@@ -252,7 +284,147 @@ load_runtime_env() {
 }
 
 get_bot_pids() {
-    pgrep -f "$RUST_BIN" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//' || true
+    local bin_real=""
+    bin_real="$(readlink -f "$RUST_BIN" 2>/dev/null || printf '%s' "$RUST_BIN")"
+    {
+        pgrep -f "$RUST_BIN" 2>/dev/null || true
+        [ "$bin_real" != "$RUST_BIN" ] && pgrep -f "$bin_real" 2>/dev/null || true
+    } | awk -v self="$$" -v bpid="${BASHPID:-$$}" '$1 != self && $1 != bpid && !seen[$1]++' \
+      | tr '\n' ' ' | sed 's/[[:space:]]*$//' || true
+}
+
+list_pids_under_dir() {
+    local target_dir="$1"
+    local real_dir=""
+    real_dir="$(readlink -f "$target_dir" 2>/dev/null || printf '%s' "$target_dir")"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$target_dir" "$real_dir" "$$" "${BASHPID:-$$}" <<'PY' 2>/dev/null || true
+import os, sys
+
+targets = [t.rstrip("/") for t in sys.argv[1:3] if t]
+exclude = {os.getpid()}
+for pid_str in sys.argv[3:]:
+    try:
+        p = int(pid_str)
+    except ValueError:
+        continue
+    while p > 1 and p not in exclude:
+        exclude.add(p)
+        try:
+            with open(f"/proc/{p}/stat", "r", encoding="utf-8", errors="ignore") as f:
+                s = f.read()
+            rparen = s.rfind(")")
+            p = int(s[rparen + 2:].split()[1])
+        except Exception:
+            break
+
+def matches(path_str):
+    if not path_str:
+        return False
+    for t in targets:
+        if path_str == t or path_str.startswith(t + "/"):
+            return True
+    return False
+
+found = []
+for entry in os.listdir("/proc"):
+    if not entry.isdigit():
+        continue
+    pid = int(entry)
+    if pid in exclude:
+        continue
+    matched = False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            cmd = f.read().replace(b"\x00", b" ").decode("utf-8", "ignore")
+        if any(t in cmd for t in targets):
+            matched = True
+    except Exception:
+        pass
+    if not matched:
+        for link in ("exe", "cwd"):
+            try:
+                if matches(os.readlink(f"/proc/{pid}/{link}")):
+                    matched = True
+                    break
+            except Exception:
+                pass
+    if not matched:
+        try:
+            fd_dir = f"/proc/{pid}/fd"
+            for fd in os.listdir(fd_dir):
+                try:
+                    if matches(os.readlink(f"{fd_dir}/{fd}")):
+                        matched = True
+                        break
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    if matched:
+        found.append(str(pid))
+print(" ".join(found))
+PY
+        return 0
+    fi
+
+    {
+        pgrep -f "$target_dir" 2>/dev/null || true
+        [ "$real_dir" != "$target_dir" ] && pgrep -f "$real_dir" 2>/dev/null || true
+        pgrep -f "$MONGO_DIR/data" 2>/dev/null || true
+    } | awk -v self="$$" -v bpid="${BASHPID:-$$}" -v pp="$PPID" '$1 != self && $1 != bpid && $1 != pp && !seen[$1]++' \
+      | tr '\n' ' ' | sed 's/[[:space:]]*$//' || true
+}
+
+stop_local_mongo() {
+    local mongod_bin=""
+    if [ -x "$MONGO_DIR/bin/mongod" ]; then
+        mongod_bin="$MONGO_DIR/bin/mongod"
+    elif command -v mongod >/dev/null 2>&1; then
+        mongod_bin="$(command -v mongod)"
+    fi
+    if [ -n "$mongod_bin" ] && [ -d "$MONGO_DIR/data" ] && [ -n "$(list_pids_under_dir "$MONGO_DIR")" ]; then
+        local t_cmd=""
+        command -v timeout >/dev/null 2>&1 && t_cmd="timeout 5"
+        $t_cmd "$mongod_bin" --dbpath "$MONGO_DIR/data" --shutdown >/dev/null 2>&1 || {
+            [ -n "$SUDO" ] && $t_cmd $SUDO "$mongod_bin" --dbpath "$MONGO_DIR/data" --shutdown >/dev/null 2>&1 || true
+        }
+    fi
+}
+
+kill_processes_under_dir() {
+    local target_dir="$1"
+    [ -n "$target_dir" ] || return 0
+    stop_local_mongo || true
+
+    local pids="" pid i
+    pids="$(list_pids_under_dir "$target_dir")"
+    if [ -n "$pids" ]; then
+        for pid in $pids; do
+            kill -TERM "$pid" 2>/dev/null || {
+                [ -n "$SUDO" ] && $SUDO kill -TERM "$pid" 2>/dev/null || true
+            }
+        done
+        for i in $(seq 1 16); do
+            sleep 0.25
+            pids="$(list_pids_under_dir "$target_dir")"
+            [ -z "$pids" ] && break
+        done
+    fi
+
+    pids="$(list_pids_under_dir "$target_dir")"
+    if [ -n "$pids" ]; then
+        for pid in $pids; do
+            kill -KILL "$pid" 2>/dev/null || {
+                [ -n "$SUDO" ] && $SUDO kill -KILL "$pid" 2>/dev/null || true
+            }
+        done
+        for i in $(seq 1 12); do
+            sleep 0.25
+            pids="$(list_pids_under_dir "$target_dir")"
+            [ -z "$pids" ] && break
+        done
+    fi
 }
 
 is_bot_running() {
@@ -400,14 +572,16 @@ print_sys_info() {
         bot_color="$C_GREEN"
     fi
 
-    local r1="OS / Arch : ${OS_PRETTY:0:46} (${ARCH})"
+    local os_short="${OS_PRETTY:0:42}"
+    local r1="OS / Arch : ${os_short} (${ARCH})"
     local r2="Version   : $(printf '%-16s' "$local_ver") Rust Bin : $bin_state"
     local r3="Toolchain : $(printf '%-16s' "$rust_ver") FFmpeg   : $ff_ver"
     local r4="yt-dlp    : $(printf '%-16s' "$ytdlp_ver") JS       : $js_ver"
-    local r5="MongoDB   : $mongo_state"
-    local r6="Config    : $cfg_state"
-    local r7="Bot       : $svc_state"
-    local c7="Bot       : ${bot_color}${svc_state}${C_RESET}"
+    local r5="MongoDB   : ${mongo_state:0:53}"
+    local r6="Config    : ${cfg_state:0:53}"
+    local svc_short="${svc_state:0:53}"
+    local r7="Bot       : $svc_short"
+    local c7="Bot       : ${bot_color}${svc_short}${C_RESET}"
 
     box_top "$C_BLUE" "System & Rust Runtime Status"
     box_row "$C_BLUE" "$r1" "$r1"
@@ -719,6 +893,31 @@ obtain_rust_binary() {
     build_rust_binary 0
 }
 
+fetch_main_commit_sha() {
+    local json="" sha=""
+    json="$(curl -fsSL --max-time 6 -H "Accept: application/vnd.github+json" -H "User-Agent: SpectorMusicBot-RustUpdater" \
+        "https://api.github.com/repos/${REPO_SLUG}/commits/main" 2>/dev/null || true)"
+    if [ -n "$json" ]; then
+        sha="$(json_extract_field "$json" "sha")"
+        [ -n "$sha" ] && printf '%s' "${sha:0:7}"
+    fi
+}
+
+rust_tree_hash() {
+    if ! command -v sha256sum >/dev/null 2>&1 || [ ! -d "$RUST_APP_DIR/src" ]; then
+        printf 'missing'
+        return 0
+    fi
+    {
+        [ -f "$RUST_APP_DIR/Cargo.toml" ] && sha256sum "$RUST_APP_DIR/Cargo.toml"
+        [ -f "$RUST_APP_DIR/Cargo.lock" ] && sha256sum "$RUST_APP_DIR/Cargo.lock"
+        [ -f "$RUST_DIR/tgcalls/Cargo.toml" ] && sha256sum "$RUST_DIR/tgcalls/Cargo.toml"
+        [ -f "$RUST_DIR/tgcalls/Cargo.lock" ] && sha256sum "$RUST_DIR/tgcalls/Cargo.lock"
+        find "$RUST_APP_DIR/src" "$RUST_DIR/tgcalls/src" -type f 2>/dev/null | LC_ALL=C sort | xargs -r sha256sum
+        [ -f "$RUST_DIR/tgcalls/getifaddrs_shim.c" ] && sha256sum "$RUST_DIR/tgcalls/getifaddrs_shim.c"
+    } 2>/dev/null | sha256sum | awk '{print $1}'
+}
+
 sync_repo_tree_preserve_data() {
     local target="$1"
     detect_os
@@ -736,6 +935,7 @@ sync_repo_tree_preserve_data() {
         if git -C "$target" fetch "$REPO_URL" main --tags --force </dev/null >/dev/null 2>&1; then
             if git -C "$target" -c core.fileMode=false checkout -B main FETCH_HEAD </dev/null >/dev/null 2>&1; then
                 chmod +x "$target/install.sh"
+                git -C "$target" rev-parse --short HEAD > "$target/.spector_commit" 2>/dev/null || true
                 return 0
             fi
         fi
@@ -769,13 +969,23 @@ sync_repo_tree_preserve_data() {
         mkdir -p "$target/rust"
         for f in app tgcalls; do
             if [ -d "$extracted_dir/rust/$f" ]; then
-                rm -rf "$target/rust/$f.old"
-                [ -d "$target/rust/$f" ] && mv "$target/rust/$f" "$target/rust/$f.old"
-                cp -rf "$extracted_dir/rust/$f" "$target/rust/$f"
-                rm -rf "$target/rust/$f.old"
+                if [ "$f" = "app" ] && [ -d "$target/rust/app" ]; then
+                    rm -rf "$target/rust/app/src"
+                    cp -rf "$extracted_dir/rust/app/src" "$target/rust/app/src"
+                    cp -f "$extracted_dir/rust/app/Cargo.toml" "$target/rust/app/Cargo.toml"
+                    [ -f "$extracted_dir/rust/app/Cargo.lock" ] && cp -f "$extracted_dir/rust/app/Cargo.lock" "$target/rust/app/Cargo.lock"
+                else
+                    rm -rf "$target/rust/$f.old"
+                    [ -d "$target/rust/$f" ] && mv "$target/rust/$f" "$target/rust/$f.old"
+                    cp -rf "$extracted_dir/rust/$f" "$target/rust/$f"
+                    rm -rf "$target/rust/$f.old"
+                fi
             fi
         done
     fi
+    local remote_sha=""
+    remote_sha="$(fetch_main_commit_sha || true)"
+    [ -n "$remote_sha" ] && printf '%s\n' "$remote_sha" > "$target/.spector_commit"
     chmod +x "$target/install.sh"
     return 0
 }
@@ -1062,7 +1272,10 @@ run_interactive_config_wizard() {
     local api_id api_hash bot_token sudo_id mongo_uri helper_username log_group_id default_cover_url session_string
 
     while :; do
-        prompt_input "Telegram API_ID (from my.telegram.org)" "$ex_api_id" api_id
+        if ! prompt_input "Telegram API_ID (from my.telegram.org)" "$ex_api_id" api_id; then
+            err_msg "No interactive input available for API_ID."
+            return 1
+        fi
         if [[ "$api_id" =~ ^[0-9]+$ ]] && [ "$api_id" -gt 0 ]; then
             break
         fi
@@ -1070,7 +1283,10 @@ run_interactive_config_wizard() {
     done
 
     while :; do
-        prompt_input "Telegram API_HASH" "$ex_api_hash" api_hash 1
+        if ! prompt_input "Telegram API_HASH" "$ex_api_hash" api_hash 1; then
+            err_msg "No interactive input available for API_HASH."
+            return 1
+        fi
         if [ "${#api_hash}" -ge 16 ]; then
             break
         fi
@@ -1078,7 +1294,10 @@ run_interactive_config_wizard() {
     done
 
     while :; do
-        prompt_input "Bot Token (from @BotFather)" "$ex_bot_token" bot_token 1
+        if ! prompt_input "Bot Token (from @BotFather)" "$ex_bot_token" bot_token 1; then
+            err_msg "No interactive input available for BOT_TOKEN."
+            return 1
+        fi
         if [[ "$bot_token" == *:* ]]; then
             step_msg "Verifying Bot Token with Telegram..."
             local bot_at=""
@@ -1097,7 +1316,10 @@ run_interactive_config_wizard() {
     done
 
     while :; do
-        prompt_input "Owner / God Numeric Telegram User ID (SUDO_ID)" "$ex_sudo_id" sudo_id
+        if ! prompt_input "Owner / God Numeric Telegram User ID (SUDO_ID)" "$ex_sudo_id" sudo_id; then
+            err_msg "No interactive input available for SUDO_ID."
+            return 1
+        fi
         if [[ "$sudo_id" =~ ^-?[0-9]+$ ]] && [ "$sudo_id" != "0" ]; then
             break
         fi
@@ -1306,9 +1528,10 @@ start_bot() {
 
 stop_bot() {
     local stopped=0
-    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
+    if command -v systemctl >/dev/null 2>&1 && { [ -f "$SERVICE_FILE" ] || systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; }; then
         step_msg "Stopping systemd service $SERVICE_NAME..."
-        $SUDO systemctl stop "$SERVICE_NAME" || true
+        $SUDO systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+        $SUDO systemctl kill --kill-who=all "$SERVICE_NAME" 2>/dev/null || true
         stopped=1
     fi
 
@@ -1316,8 +1539,12 @@ stop_bot() {
     pids="$(get_bot_pids)"
     if [ -n "$pids" ]; then
         step_msg "Stopping Rust bot process ($pids)..."
-        # shellcheck disable=SC2086
-        kill -TERM $pids 2>/dev/null || true
+        local pid
+        for pid in $pids; do
+            kill -TERM "$pid" 2>/dev/null || {
+                [ -n "$SUDO" ] && $SUDO kill -TERM "$pid" 2>/dev/null || true
+            }
+        done
         local i
         for i in $(seq 1 15); do
             sleep 0.5
@@ -1325,8 +1552,12 @@ stop_bot() {
         done
         pids="$(get_bot_pids)"
         if [ -n "$pids" ]; then
-            # shellcheck disable=SC2086
-            kill -KILL $pids 2>/dev/null || true
+            for pid in $pids; do
+                kill -KILL "$pid" 2>/dev/null || {
+                    [ -n "$SUDO" ] && $SUDO kill -KILL "$pid" 2>/dev/null || true
+                }
+            done
+            sleep 0.5
         fi
         stopped=1
     fi
@@ -1404,8 +1635,10 @@ remove_systemd_service() {
     if [ -f "$SERVICE_FILE" ]; then
         $SUDO systemctl stop "$SERVICE_NAME" 2>/dev/null || true
         $SUDO systemctl disable "$SERVICE_NAME" 2>/dev/null || true
+        $SUDO systemctl kill --kill-who=all "$SERVICE_NAME" 2>/dev/null || true
         $SUDO rm -f "$SERVICE_FILE"
         $SUDO systemctl daemon-reload 2>/dev/null || true
+        $SUDO systemctl reset-failed "$SERVICE_NAME" 2>/dev/null || true
         ok_msg "Removed systemd service $SERVICE_NAME."
     else
         warn_msg "Systemd service $SERVICE_NAME is not installed."
@@ -1446,18 +1679,25 @@ fetch_latest_release_info() {
 
 post_update_cmd() {
     local was_running="${1:-0}"
+    local rust_changed="${2:-1}"
     printf '\n'
     step_msg "Running post-update dependency & binary refresh..."
     install_system_prereqs
-    local local_ver info latest_tag
-    local_ver="$(get_local_version)"
-    info="$(fetch_latest_release_info)"
-    IFS='|' read -r latest_tag _ _ <<<"$info"
-    if [ -n "$latest_tag" ] && [ "$local_ver" = "$latest_tag" ]; then
-        obtain_rust_binary 1
+
+    if [ "$rust_changed" -eq 1 ] || [ ! -x "$RUST_BIN" ]; then
+        local local_ver info latest_tag
+        local_ver="$(get_local_version)"
+        info="$(fetch_latest_release_info)"
+        IFS='|' read -r latest_tag _ _ <<<"$info"
+        if [ -n "$latest_tag" ] && [ "$local_ver" = "$latest_tag" ]; then
+            obtain_rust_binary 1
+        else
+            build_rust_binary 0
+        fi
     else
-        build_rust_binary 0
+        ok_msg "Rust source unchanged; keeping verified binary at $RUST_BIN."
     fi
+
     ensure_silence_asset
     write_launchers 0
     run_preflight_check || true
@@ -1502,13 +1742,19 @@ update_bot_cmd() {
                 fi
             fi
         else
-            warn_msg "Could not fetch git remote; falling back to release tag/archive."
+            warn_msg "Could not fetch git remote; falling back to main archive."
+        fi
+    else
+        [ -f "$COMMIT_FILE" ] && local_sha="$(tr -d ' \t\r\n' < "$COMMIT_FILE" 2>/dev/null || true)"
+        remote_sha="$(fetch_main_commit_sha || true)"
+        if [ -n "$remote_sha" ] && [ "$local_sha" != "$remote_sha" ]; then
+            has_update=1
         fi
     fi
 
     if [ -n "$latest_tag" ] && [ "$latest_tag" != "$local_ver" ]; then
         has_update=1
-    elif [ -z "$latest_tag" ] && [ "$has_git" -eq 0 ]; then
+    elif [ -z "$latest_tag" ] && [ -z "$remote_sha" ] && [ "$has_git" -eq 0 ]; then
         has_update=1
     fi
 
@@ -1516,19 +1762,22 @@ update_bot_cmd() {
     [ -n "$local_sha$remote_sha" ] && step_msg "Local commit: ${local_sha:-?} | Remote main: ${remote_sha:-?}"
 
     if [ "$has_update" -eq 0 ] && [ "$force_update" -eq 0 ]; then
-        ok_msg "Already up to date ($local_ver)."
+        ok_msg "Already up to date ($local_ver${local_sha:+, $local_sha})."
         return 0
     fi
     if [ "$check_only" -eq 1 ]; then
-        warn_msg "Update available! Run './install.sh update' to pull & rebuild Rust binary."
+        warn_msg "Update available! Run './install.sh --update' to pull & update."
         return 0
     fi
-    if [ "$assume_yes" -eq 0 ] && [ -t 0 ]; then
+    if [ "$assume_yes" -eq 0 ] && has_tty; then
         if ! prompt_confirm "Apply update now? (keeps .env, sessions, Vault launcher & .mongo DB)" "Y"; then
             warn_msg "Update cancelled."
             return 0
         fi
     fi
+
+    local pre_rust_hash post_rust_hash rust_changed=0
+    pre_rust_hash="$(rust_tree_hash)"
 
     local was_running=0
     if is_bot_running; then
@@ -1548,14 +1797,15 @@ update_bot_cmd() {
         if ! git -C "$BOT_DIR" -c core.fileMode=false checkout -B main FETCH_HEAD </dev/null >/dev/null 2>&1; then
             git -C "$BOT_DIR" -c core.fileMode=false merge --ff-only FETCH_HEAD </dev/null
         fi
+        git -C "$BOT_DIR" rev-parse --short HEAD > "$COMMIT_FILE" 2>/dev/null || true
     else
-        local dl_url="${tarball_url:-$ARCHIVE_MAIN_URL}" tmp_dir extracted_dir
+        local dl_url="$ARCHIVE_MAIN_URL" tmp_dir extracted_dir
         tmp_dir="$(mktemp -d)"
         TMP_FILES+=("$tmp_dir")
-        step_msg "Downloading source archive from GitHub..."
+        step_msg "Downloading latest main archive from GitHub..."
         if ! curl -fsSL "$dl_url" -o "$tmp_dir/update.tar.gz"; then
-            if [ "$dl_url" != "$ARCHIVE_MAIN_URL" ]; then
-                curl -fsSL "$ARCHIVE_MAIN_URL" -o "$tmp_dir/update.tar.gz"
+            if [ -n "$tarball_url" ] && curl -fsSL "$tarball_url" -o "$tmp_dir/update.tar.gz"; then
+                :
             else
                 err_msg "Failed to download archive from GitHub."
                 [ "$was_running" -eq 1 ] && start_bot || true
@@ -1596,10 +1846,16 @@ update_bot_cmd() {
                 fi
             fi
         done
+        [ -n "$remote_sha" ] && printf '%s\n' "$remote_sha" > "$COMMIT_FILE"
+    fi
+
+    post_rust_hash="$(rust_tree_hash)"
+    if [ "$force_update" -eq 1 ] || [ "$pre_rust_hash" != "$post_rust_hash" ] || [ ! -x "$RUST_BIN" ]; then
+        rust_changed=1
     fi
 
     chmod +x "$BOT_DIR/install.sh"
-    exec "$BOT_DIR/install.sh" _post_update "$was_running"
+    exec "$BOT_DIR/install.sh" _post_update "$was_running" "$rust_changed"
 }
 
 # ------------------------------------------------------------------------------
@@ -1707,30 +1963,54 @@ uninstall_bot() {
         fi
     fi
 
+    remove_systemd_service || true
+
     step_msg "Stopping bot, helper and local MongoDB processes under $BOT_DIR..."
     stop_bot || true
-    if command -v pkill >/dev/null 2>&1; then
-        pkill -TERM -f "$MONGO_DIR/bin/mongod" 2>/dev/null || true
-        pkill -TERM -f "$BOT_DIR/main.py" 2>/dev/null || true
-        sleep 1
-        pkill -KILL -f "$MONGO_DIR/bin/mongod" 2>/dev/null || true
-        pkill -KILL -f "$BOT_DIR/main.py" 2>/dev/null || true
-    fi
-    remove_systemd_service || true
+    kill_processes_under_dir "$BOT_DIR"
 
     if [ "$purge_mode" -eq 1 ]; then
         step_msg "Removing entire installation directory $BOT_DIR..."
         local target_dir="$BOT_DIR"
         cd "${HOME:-/tmp}" 2>/dev/null || cd /tmp
-        rm -rf "$target_dir"
-        ok_msg "Complete uninstall finished. Removed $target_dir and systemd service."
-        printf '  %sℹ%s If your terminal was inside that folder, run: %scd ~%s\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$C_RESET"
-        exit 0
+        # Replace the running install.sh process so its open script FD is closed before rm -rf
+        exec /usr/bin/env bash -c '
+            set -u
+            target="$1"
+            sudo_cmd="$2"
+            c_green="$3"
+            c_cyan="$4"
+            c_red="$5"
+            c_bold="$6"
+            c_reset="$7"
+
+            if [ -e "$target" ]; then
+                chmod -R u+rwx "$target" 2>/dev/null || true
+                rm -rf "$target" 2>/dev/null || true
+                if [ -e "$target" ]; then
+                    sleep 0.6
+                    rm -rf "$target" 2>/dev/null || true
+                fi
+                if [ -e "$target" ] && [ -n "$sudo_cmd" ]; then
+                    $sudo_cmd chmod -R u+rwx "$target" 2>/dev/null || true
+                    $sudo_cmd rm -rf "$target" 2>/dev/null || true
+                fi
+            fi
+
+            if [ -e "$target" ]; then
+                printf "  %s✖%s Could not completely remove %s\n" "$c_red" "$c_reset" "$target" >&2
+                ls -la "$target" 2>/dev/null || true
+                exit 1
+            fi
+            printf "  %s✔%s Complete uninstall finished. Removed %s and systemd service.\n" "$c_green" "$c_reset" "$target"
+            printf "  %sℹ%s If your terminal was inside that folder, run: %scd ~%s\n" "$c_cyan" "$c_reset" "$c_bold" "$c_reset"
+            exit 0
+        ' _ "$target_dir" "${SUDO:-}" "$C_GREEN" "$C_CYAN" "$C_RED" "$C_BOLD" "$C_RESET"
     fi
 
     step_msg "Removing binary, runtime tools (.bin), downloads, build cache & launchers..."
     rm -f "$RUST_BIN" "$LOG_FILE" "${LOG_FILE}.prev" "$START_RUST_SCRIPT" "$START_COMPAT_SCRIPT" \
-          "$BOT_DIR/bot.log" "$BOT_DIR/bot.log.prev"
+          "$BOT_DIR/bot.log" "$BOT_DIR/bot.log.prev" "$COMMIT_FILE"
     rm -rf "$BIN_DIR" "$DOWNLOADS_DIR" "$RUST_APP_DIR/target" "$RUST_DIR/tgcalls/target" "$BOT_DIR/.venv" "$BOT_DIR/__pycache__"
 
     if [ "$assume_yes" -eq 0 ] && prompt_confirm "Also delete .env, helper sessions/ and local .mongo/ database?" "N"; then
@@ -1768,7 +2048,9 @@ interactive_menu() {
         printf '\n'
 
         local opt=""
-        prompt_input "Select action [0-12]" "0" opt
+        if ! prompt_input "Select action [0-12]" "0" opt; then
+            break
+        fi
         case "$opt" in
             1)  full_install_flow ;;
             2)  install_system_prereqs; build_rust_binary 0 ;;
@@ -1791,7 +2073,11 @@ interactive_menu() {
 
         printf '\n'
         local next_step=""
-        read -r -p "  Press [Enter] for menu or type 'q' to exit to shell: " next_step </dev/tty 2>/dev/null || break
+        if use_dev_tty_input; then
+            read -r -p "  Press [Enter] for menu or type 'q' to exit to shell: " next_step </dev/tty 2>/dev/null || break
+        else
+            read -r -p "  Press [Enter] for menu or type 'q' to exit to shell: " next_step 2>/dev/null || break
+        fi
         if [[ "${next_step:-}" =~ ^[Qq]$ ]]; then
             exit 0
         fi
@@ -1802,25 +2088,25 @@ usage() {
     cat <<EOF
 SpectorDev MusicPlayerBot (Pure Rust) - Installer & Control Script
 
-Usage: ./install.sh [command] [options]
+Usage: ./install.sh [--command | command] [options]
 
-Commands:
-  (no args)         Launch interactive Control Center (or full setup on fresh host)
-  setup | install   Install system deps, setup Rust binary, configure .env, login helper
-  build             Install build deps & compile rust/bin/music-player-bot (--release)
-  reconfig          Re-run interactive .env & database wizard
-  session           Interactive terminal helper login (--login-helper / Session String)
-  check | verify    Run pre-flight checks (--check) & verify helper session
-  status            Show system, Rust toolchain, MongoDB & bot runtime status
-  start             Start Rust bot in background (or via systemd)
-  stop              Stop running Rust bot / systemd service
-  restart           Restart Rust bot
-  logs              Follow live bot logs
-  service           Install or remove systemd unit ($SERVICE_NAME)
-  update            Pull updates from GitHub & rebuild Rust binary [--check] [-y] [--force]
-  uninstall         Stop bot, remove service & clean files [--purge] [-y]
-  version           Print installed bot & Rust compiler version
-  -h | --help       Show this help
+Commands (work both with and without --):
+  (no args)              Launch interactive Control Center (or full setup on fresh host)
+  --setup | --install    Install deps, setup Rust binary, configure .env, login helper
+  --build                Install build deps & compile rust/bin/music-player-bot (--release)
+  --reconfig             Re-run interactive .env & database wizard
+  --session              Interactive terminal helper login (--login-helper / Session String)
+  --check | --verify     Run pre-flight checks (--check) & verify helper session
+  --status               Show system, Rust toolchain, MongoDB & bot runtime status
+  --start                Start Rust bot in background (or via systemd)
+  --stop                 Stop running Rust bot / systemd service
+  --restart              Restart Rust bot
+  --logs                 Follow live bot logs
+  --service              Install or remove systemd unit ($SERVICE_NAME)
+  --update               Pull updates from GitHub & refresh binary [--check] [-y] [--force]
+  --uninstall            Stop bot, remove service & clean files [--purge] [-y]
+  --version              Print installed bot & Rust compiler version
+  -h | --help            Show this help
 EOF
 }
 
@@ -1847,14 +2133,35 @@ bootstrap_repo_if_needed() {
 }
 
 main() {
-    local cmd="${1:-}"
+    if [ "${1:-}" = "--" ]; then
+        shift || true
+    fi
+
+    local raw_cmd="${1:-}"
+    local cmd="$raw_cmd"
+    local extra_args=()
+    case "$raw_cmd" in
+        --purge|--full|--all)
+            cmd="uninstall"
+            extra_args=("$raw_cmd")
+            ;;
+        --*)
+            cmd="${raw_cmd#--}"
+            ;;
+    esac
+
     case "$cmd" in
-        -h|--help|help|version) ;;
+        -h|help|version|uninstall|stop|status|logs) ;;
         *) bootstrap_repo_if_needed "$@" ;;
     esac
+
     shift || true
+    if [ "${#extra_args[@]}" -gt 0 ]; then
+        set -- "${extra_args[@]}" "$@"
+    fi
+
     case "$cmd" in
-        _post_update) post_update_cmd "${1:-0}" ;;
+        _post_update) post_update_cmd "${1:-0}" "${2:-1}" ;;
         setup|install) full_install_flow ;;
         build)
             print_banner
@@ -1890,9 +2197,14 @@ main() {
             printf 'MusicPlayerBot %s (Rust)\n' "$(get_local_version)"
             command -v rustc >/dev/null 2>&1 && rustc --version || true
             ;;
-        -h|--help|help) usage ;;
+        -h|help) usage ;;
         "")
-            if [ ! -t 0 ]; then
+            if [ "$SCRIPT_STDIN_PIPED" -eq 1 ] && ! has_tty; then
+                print_sys_info
+                usage
+                return 0
+            fi
+            if [ "$SCRIPT_STDIN_PIPED" -eq 0 ] && [ ! -t 0 ] && [ -e /dev/stdin ] && [ ! -p /dev/stdin ] && [ ! -s /dev/stdin ]; then
                 print_sys_info
                 usage
                 return 0
@@ -1901,13 +2213,13 @@ main() {
                 full_install_flow
                 printf '\n'
                 ok_msg "Setup complete! Open control center anytime: $BOT_DIR/install.sh"
-                ok_msg "Useful commands: ./install.sh status | ./install.sh logs | ./install.sh restart"
+                ok_msg "Useful commands: ./install.sh --status | ./install.sh --logs | ./install.sh --restart"
                 return 0
             fi
             interactive_menu
             ;;
         *)
-            err_msg "Unknown command: $cmd"
+            err_msg "Unknown command: $raw_cmd"
             usage
             exit 1
             ;;
