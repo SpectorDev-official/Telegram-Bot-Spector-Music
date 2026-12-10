@@ -22,12 +22,16 @@ else
     SCRIPT_DIR="$(pwd)"
 fi
 
-if [ -d "$SCRIPT_DIR/rust/app" ] || [ -f "$SCRIPT_DIR/VERSION" ]; then
+if [ -d "$SCRIPT_DIR/rust/app" ] || [ -f "$SCRIPT_DIR/VERSION" ] || [ -f "$SCRIPT_DIR/main.py" ]; then
     BOT_DIR="$SCRIPT_DIR"
-elif [ -d "$HOME/MusicPlayerBot/rust/app" ]; then
+elif [ -d "$(pwd)/rust/app" ] || [ -f "$(pwd)/main.py" ]; then
+    BOT_DIR="$(pwd)"
+elif [ -d "$HOME/Telegram-Bot-Spector-Music/rust/app" ] || [ -f "$HOME/Telegram-Bot-Spector-Music/install.sh" ]; then
+    BOT_DIR="$HOME/Telegram-Bot-Spector-Music"
+elif [ -d "$HOME/MusicPlayerBot/rust/app" ] || [ -f "$HOME/MusicPlayerBot/install.sh" ]; then
     BOT_DIR="$HOME/MusicPlayerBot"
 else
-    BOT_DIR="$SCRIPT_DIR"
+    BOT_DIR="$HOME/Telegram-Bot-Spector-Music"
 fi
 
 RUST_DIR="$BOT_DIR/rust"
@@ -445,53 +449,40 @@ run_pkg_install() {
 
 install_system_prereqs() {
     detect_os
-    printf '\n  %s[Step 1/5] Installing System & Native Build Prerequisites%s\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
+    printf '\n  %s[Step 1/5] Installing Runtime Media & Networking Tools%s\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
 
     local need_install=0
     local cmd
-    for cmd in ffmpeg ffprobe curl tar gzip unzip xz cc cmake pkg-config git perl; do
+    for cmd in ffmpeg ffprobe curl tar gzip unzip xz git; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
             need_install=1
             break
         fi
     done
 
-    if [ "$PKG_MGR" = "apt" ] && command -v dpkg >/dev/null 2>&1; then
-        local pkg
-        for pkg in libssl-dev libopus-dev zlib1g-dev clang; do
-            if ! dpkg -s "$pkg" >/dev/null 2>&1; then
-                need_install=1
-                break
-            fi
-        done
-    fi
-
     if [ "$need_install" -eq 1 ]; then
-        step_msg "Installing OS build & media packages via $PKG_MGR..."
+        step_msg "Installing lightweight runtime packages via $PKG_MGR..."
         case "$PKG_MGR" in
             apt)
-                run_pkg_install build-essential pkg-config cmake clang perl git \
-                    libssl-dev libopus-dev zlib1g-dev ffmpeg curl tar gzip xz-utils unzip ca-certificates
+                run_pkg_install ffmpeg curl tar gzip xz-utils unzip git ca-certificates
                 ;;
             dnf|yum)
                 $SUDO "$PKG_MGR" install -y -q epel-release || true
-                $SUDO "$PKG_MGR" install -y -q gcc gcc-c++ make pkgconfig cmake clang perl git \
-                    openssl-devel opus-devel zlib-devel curl tar gzip xz unzip ca-certificates
+                $SUDO "$PKG_MGR" install -y -q curl tar gzip xz unzip git ca-certificates
                 if ! command -v ffmpeg >/dev/null 2>&1; then
                     $SUDO "$PKG_MGR" install -y -q ffmpeg || $SUDO "$PKG_MGR" install -y -q ffmpeg-free || true
                 fi
                 ;;
             pacman)
-                run_pkg_install base-devel pkgconf cmake clang perl git openssl opus zlib \
-                    ffmpeg curl tar gzip xz unzip ca-certificates
+                run_pkg_install ffmpeg curl tar gzip xz unzip git ca-certificates
                 ;;
             *)
-                err_msg "Unsupported package manager. Install cc, cmake, pkg-config, clang, openssl-dev, opus-dev, ffmpeg, curl, tar, unzip, xz manually."
+                err_msg "Unsupported package manager. Install ffmpeg, curl, tar, unzip, xz, git manually."
                 exit 1
                 ;;
         esac
     else
-        ok_msg "Core OS toolchain and media packages are already installed."
+        ok_msg "Runtime media & archive tools (FFmpeg, curl, tar, unzip, git) are ready."
     fi
 
     local req
@@ -621,6 +612,110 @@ install_or_update_rust() {
     ok_msg "Rust toolchain ready ($(rustc --version | awk '{print $2}'))."
 }
 
+install_native_build_deps() {
+    detect_os
+    local need_build_pkgs=0
+    local cmd
+    for cmd in cc cmake pkg-config perl; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            need_build_pkgs=1
+            break
+        fi
+    done
+    if [ "$PKG_MGR" = "apt" ] && command -v dpkg >/dev/null 2>&1; then
+        local pkg
+        for pkg in build-essential libssl-dev libopus-dev zlib1g-dev clang; do
+            if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+                need_build_pkgs=1
+                break
+            fi
+        done
+    fi
+    [ "$need_build_pkgs" -eq 0 ] && return 0
+
+    step_msg "Installing native Rust/C build dependencies via $PKG_MGR..."
+    case "$PKG_MGR" in
+        apt)
+            run_pkg_install build-essential pkg-config cmake clang perl git \
+                libssl-dev libopus-dev zlib1g-dev ca-certificates
+            ;;
+        dnf|yum)
+            $SUDO "$PKG_MGR" install -y -q gcc gcc-c++ make pkgconfig cmake clang perl git \
+                openssl-devel opus-devel zlib-devel ca-certificates
+            ;;
+        pacman)
+            run_pkg_install base-devel pkgconf cmake clang perl git openssl opus zlib ca-certificates
+            ;;
+        *)
+            err_msg "Unsupported package manager for build dependencies. Install cc, cmake, pkg-config, clang, libssl-dev, libopus-dev manually."
+            return 1
+            ;;
+    esac
+}
+
+try_install_prebuilt_release() {
+    detect_os
+    if [ "$ARCH" != "x86_64" ] && [ "$ARCH" != "amd64" ]; then
+        return 1
+    fi
+    if [ "$AVX_OK" -eq 0 ]; then
+        warn_msg "CPU lacks AVX; skipping prebuilt x86_64 archive and compiling natively."
+        return 1
+    fi
+
+    local asset_url="https://github.com/${REPO_SLUG}/releases/latest/download/music-player-bot-linux-x86_64.tar.gz"
+    local sums_url="https://github.com/${REPO_SLUG}/releases/latest/download/SHA256SUMS.txt"
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    TMP_FILES+=("$tmp_dir")
+
+    printf '\n  %s[Step 2/5] Installing Native Rust Binary%s\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
+    step_msg "Downloading prebuilt Rust release binary (music-player-bot-linux-x86_64.tar.gz)..."
+    if ! curl -fL --progress-bar "$asset_url" -o "$tmp_dir/bot.tar.gz"; then
+        warn_msg "Could not download prebuilt binary; falling back to source build."
+        return 1
+    fi
+
+    if curl -fsSL "$sums_url" -o "$tmp_dir/SHA256SUMS.txt" 2>/dev/null && command -v sha256sum >/dev/null 2>&1; then
+        local expected actual
+        expected="$(awk '/music-player-bot-linux-x86_64\.tar\.gz/{print $1; exit}' "$tmp_dir/SHA256SUMS.txt")"
+        actual="$(sha256sum "$tmp_dir/bot.tar.gz" | awk '{print $1}')"
+        if [ -n "$expected" ] && [ "$expected" != "$actual" ]; then
+            warn_msg "Release checksum mismatch; falling back to source build."
+            return 1
+        fi
+    fi
+
+    if ! tar -xzf "$tmp_dir/bot.tar.gz" -C "$tmp_dir" || [ ! -f "$tmp_dir/music-player-bot" ]; then
+        warn_msg "Prebuilt archive extraction failed; falling back to source build."
+        return 1
+    fi
+
+    mkdir -p "$RUST_BIN_DIR"
+    chmod 755 "$tmp_dir/music-player-bot"
+    if ! "$tmp_dir/music-player-bot" --version >/dev/null 2>&1; then
+        warn_msg "Prebuilt binary could not execute on this host (glibc/CPU mismatch); falling back to source build."
+        return 1
+    fi
+
+    mv -f "$tmp_dir/music-player-bot" "${RUST_BIN}.tmp"
+    chmod 755 "${RUST_BIN}.tmp"
+    mv -f "${RUST_BIN}.tmp" "$RUST_BIN"
+    ok_msg "Installed verified prebuilt Rust binary ($("$RUST_BIN" --version 2>/dev/null || echo 'ready'))."
+    return 0
+}
+
+obtain_rust_binary() {
+    local prefer_prebuilt="${1:-1}"
+    if [ "$prefer_prebuilt" -eq 1 ] && [ "${FORCE_SOURCE_BUILD:-0}" != "1" ]; then
+        if try_install_prebuilt_release; then
+            return 0
+        fi
+    fi
+    install_native_build_deps
+    build_rust_binary 0
+}
+
 build_rust_binary() {
     local skip_if_present="${1:-0}"
     if [ "$skip_if_present" -eq 1 ] && [ -x "$RUST_BIN" ]; then
@@ -636,6 +731,7 @@ build_rust_binary() {
         exit 1
     fi
 
+    install_native_build_deps
     install_or_update_rust
     mkdir -p "$RUST_BIN_DIR"
     step_msg "Compiling Rust release binary (first build takes several minutes)..."
@@ -1288,9 +1384,17 @@ fetch_latest_release_info() {
 post_update_cmd() {
     local was_running="${1:-0}"
     printf '\n'
-    step_msg "Running post-update Rust build & dependency refresh..."
+    step_msg "Running post-update dependency & binary refresh..."
     install_system_prereqs
-    build_rust_binary 0
+    local local_ver info latest_tag
+    local_ver="$(get_local_version)"
+    info="$(fetch_latest_release_info)"
+    IFS='|' read -r latest_tag _ _ <<<"$info"
+    if [ -n "$latest_tag" ] && [ "$local_ver" = "$latest_tag" ]; then
+        obtain_rust_binary 1
+    else
+        build_rust_binary 0
+    fi
     ensure_silence_asset
     write_launchers 0
     run_preflight_check || true
@@ -1451,7 +1555,7 @@ full_install_flow() {
     fi
 
     install_system_prereqs
-    build_rust_binary 0
+    obtain_rust_binary 1
 
     if has_vault_launcher; then
         ok_msg "Vault launcher already configured; skipping plain .env wizard."
@@ -1575,8 +1679,55 @@ Commands:
 EOF
 }
 
+bootstrap_repo_if_needed() {
+    local target="$BOT_DIR"
+    if [ -f "$target/install.sh" ] && { [ -f "$target/rust/app/Cargo.toml" ] || [ -f "$target/VERSION" ] || [ -f "$target/main.py" ]; }; then
+        return 0
+    fi
+
+    detect_os
+    if ! command -v curl >/dev/null 2>&1 && ! command -v git >/dev/null 2>&1; then
+        run_pkg_install curl git tar ca-certificates
+    fi
+
+    step_msg "Bootstrapping SpectorDev MusicPlayerBot repository into $target..."
+    mkdir -p "$(dirname "$target")"
+
+    if command -v git >/dev/null 2>&1; then
+        rm -rf "$target"
+        if git clone --depth 1 "$REPO_URL" "$target"; then
+            chmod +x "$target/install.sh"
+            cd "$target"
+            exec "$target/install.sh" "$@"
+        fi
+    fi
+
+    if ! command -v curl >/dev/null 2>&1; then
+        run_pkg_install curl tar ca-certificates
+    fi
+    local tmp_dir extracted_dir
+    tmp_dir="$(mktemp -d)"
+    TMP_FILES+=("$tmp_dir")
+    curl -fsSL "$ARCHIVE_MAIN_URL" -o "$tmp_dir/repo.tar.gz"
+    tar -xzf "$tmp_dir/repo.tar.gz" -C "$tmp_dir"
+    extracted_dir="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+    if [ -z "$extracted_dir" ] || [ ! -f "$extracted_dir/install.sh" ]; then
+        err_msg "Failed to download repository archive from $ARCHIVE_MAIN_URL."
+        exit 1
+    fi
+    rm -rf "$target"
+    mv "$extracted_dir" "$target"
+    chmod +x "$target/install.sh"
+    cd "$target"
+    exec "$target/install.sh" "$@"
+}
+
 main() {
     local cmd="${1:-}"
+    case "$cmd" in
+        -h|--help|help|version) ;;
+        *) bootstrap_repo_if_needed "$@" ;;
+    esac
     shift || true
     case "$cmd" in
         _post_update) post_update_cmd "${1:-0}" ;;
