@@ -273,6 +273,30 @@ pub fn player_rows(
         Btn::cb_icon(emoji::REPEAT, "تکرار", format!("looptoggle_{chat_id}"))
     };
 
+    let (seek_row_a, seek_row_b) = if duration >= 1800 {
+        (
+            vec![
+                Btn::cb_icon(emoji::LEFT, "-30s", format!("rw30_{chat_id}")),
+                Btn::cb_icon(emoji::RIGHT, "+30s", format!("fw30_{chat_id}")),
+            ],
+            vec![
+                Btn::cb_icon(emoji::LEFT, "-5m", format!("rw300_{chat_id}")),
+                Btn::cb_icon(emoji::RIGHT, "+5m", format!("fw300_{chat_id}")),
+            ],
+        )
+    } else {
+        (
+            vec![
+                Btn::cb_icon(emoji::LEFT, "-10s", format!("rw10_{chat_id}")),
+                Btn::cb_icon(emoji::RIGHT, "+10s", format!("fw10_{chat_id}")),
+            ],
+            vec![
+                Btn::cb_icon(emoji::LEFT, "-30s", format!("rw30_{chat_id}")),
+                Btn::cb_icon(emoji::RIGHT, "+30s", format!("fw30_{chat_id}")),
+            ],
+        )
+    };
+
     vec![
         vec![Btn::disabled(timeline_text)],
         vec![
@@ -286,14 +310,8 @@ pub fn player_rows(
             Btn::cb_icon(emoji::VOL_UP, "+10%", format!("vup_{chat_id}")),
         ],
         vec![mute_btn],
-        vec![
-            Btn::cb_icon(emoji::LEFT, "-10s", format!("rw10_{chat_id}")),
-            Btn::cb_icon(emoji::RIGHT, "+10s", format!("fw10_{chat_id}")),
-        ],
-        vec![
-            Btn::cb_icon(emoji::LEFT, "-30s", format!("rw30_{chat_id}")),
-            Btn::cb_icon(emoji::RIGHT, "+30s", format!("fw30_{chat_id}")),
-        ],
+        seek_row_a,
+        seek_row_b,
         vec![Btn::cb_icon(
             emoji::CLOSE,
             "بستن پنل",
@@ -377,9 +395,20 @@ mod tests {
         let copy_json = copy_btn.to_bot_api_json_with(true);
         assert_eq!(copy_json["copy_text"]["text"], json!("123456"));
         assert!(copy_json.get("style").is_none());
+        assert_eq!(copy_json["icon_custom_emoji_id"], json!(emoji::CLIP.id));
+
+        let long_movie = player_rows(-100123456, 7200, 3661, false, 100, false, false, 0, true);
+        assert_eq!(long_movie.len(), 8);
+        assert!(
+            long_movie[0][0]
+                .to_bot_api_json_with(false)["text"]
+                .as_str()
+                .unwrap()
+                .contains("01:01:01")
+        );
         assert_eq!(
-            copy_json["icon_custom_emoji_id"],
-            json!(emoji::CLIP.id)
+            long_movie[6][1],
+            Btn::cb_icon(emoji::RIGHT, "+5m", "fw300_-100123456")
         );
     }
 }

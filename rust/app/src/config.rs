@@ -22,6 +22,16 @@ pub struct Config {
     pub support_group_url: String,
     pub channel_url: String,
     pub author_url: String,
+    pub cinema_relay_url: String,
+    pub movra_api_url: String,
+    pub movra_license_key: String,
+    pub vc_video_max_width: i16,
+    pub vc_video_max_height: i16,
+    pub vc_video_fps: u8,
+    pub max_concurrent_video_vc: usize,
+    pub max_concurrent_audio_vc: usize,
+    pub max_concurrent_media_jobs: usize,
+    pub cinema_cache_chat_id: i64,
 }
 
 impl fmt::Debug for Config {
@@ -49,6 +59,23 @@ impl fmt::Debug for Config {
             .field("support_group_url", &self.support_group_url)
             .field("channel_url", &self.channel_url)
             .field("author_url", &self.author_url)
+            .field("cinema_relay_url", &self.cinema_relay_url)
+            .field("movra_api_url", &self.movra_api_url)
+            .field(
+                "movra_license_key",
+                &if self.movra_license_key.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("vc_video_max_width", &self.vc_video_max_width)
+            .field("vc_video_max_height", &self.vc_video_max_height)
+            .field("vc_video_fps", &self.vc_video_fps)
+            .field("max_concurrent_video_vc", &self.max_concurrent_video_vc)
+            .field("max_concurrent_audio_vc", &self.max_concurrent_audio_vc)
+            .field("max_concurrent_media_jobs", &self.max_concurrent_media_jobs)
+            .field("cinema_cache_chat_id", &self.cinema_cache_chat_id)
             .finish()
     }
 }
@@ -102,6 +129,30 @@ impl Config {
             get_var("CHANNEL_URL").unwrap_or_else(|| String::from("https://t.me/SpectorDev"));
         let author_url =
             get_var("AUTHOR_URL").unwrap_or_else(|| String::from("https://t.me/SpectorDev"));
+        let cinema_relay_url = normalize_cinema_relay_url(get_var("CINEMA_RELAY_URL"));
+        let movra_api_url = get_var("MOVRA_API_URL").unwrap_or_default().trim().to_string();
+        let movra_license_key = get_var("MOVRA_LICENSE_KEY").unwrap_or_default().trim().to_string();
+
+        let parse_usize = |key: &str, default_val: usize, min_v: usize, max_v: usize| -> usize {
+            get_var(key)
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(default_val)
+                .clamp(min_v, max_v)
+        };
+        let cpu_cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let default_video_vc = ((cpu_cores * 3) / 4).clamp(2, 8);
+        let vc_video_max_width = parse_usize("VC_VIDEO_MAX_WIDTH", 854, 320, 1280) as i16;
+        let vc_video_max_height = parse_usize("VC_VIDEO_MAX_HEIGHT", 480, 240, 720) as i16;
+        let vc_video_fps = parse_usize("VC_VIDEO_FPS", 24, 10, 30) as u8;
+        let max_concurrent_video_vc =
+            parse_usize("MAX_CONCURRENT_VIDEO_VC", default_video_vc, 1, 64);
+        let max_concurrent_audio_vc = parse_usize("MAX_CONCURRENT_AUDIO_VC", 200, 10, 2000);
+        let max_concurrent_media_jobs = parse_usize("MAX_CONCURRENT_MEDIA_JOBS", 4, 1, 16);
+        let cinema_cache_chat_id = get_var("CINEMA_CACHE_CHAT_ID")
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(0);
 
         let assets_dir = root_dir.join("assets");
         let downloads_dir = root_dir.join("downloads");
@@ -123,6 +174,16 @@ impl Config {
             support_group_url,
             channel_url,
             author_url,
+            cinema_relay_url,
+            movra_api_url,
+            movra_license_key,
+            vc_video_max_width,
+            vc_video_max_height,
+            vc_video_fps,
+            max_concurrent_video_vc,
+            max_concurrent_audio_vc,
+            max_concurrent_media_jobs,
+            cinema_cache_chat_id,
         })
     }
 
@@ -152,6 +213,50 @@ impl Config {
 
     pub fn silence_audio_path(&self) -> PathBuf {
         self.assets_dir.join("silence.mp3")
+    }
+
+    pub fn default_video_profile(&self) -> tgcalls::VideoProfile {
+        tgcalls::VideoProfile {
+            max_width: self.vc_video_max_width,
+            max_height: self.vc_video_max_height,
+            fps: self.vc_video_fps,
+            force_audio_only: false,
+        }
+    }
+
+    pub fn eco_video_profile(&self) -> tgcalls::VideoProfile {
+        tgcalls::VideoProfile::eco_360()
+    }
+
+    pub fn build_calls(&self, client: ferogram::Client) -> tgcalls::Calls {
+        let calls = tgcalls::Calls::with_concurrency_limit(client, self.max_concurrent_audio_vc)
+            .with_default_video_profile(self.default_video_profile());
+        if let Ok(exe) = std::env::current_exe() {
+            calls.with_subtitle_burner(exe)
+        } else {
+            calls
+        }
+    }
+}
+
+const DEFAULT_CINEMA_RELAY_URL: &str = "https://api.movra.my.id/MovraCinemaRelay/v1";
+
+fn normalize_cinema_relay_url(raw: Option<String>) -> String {
+    match raw {
+        Some(v) => {
+            let trimmed = v.trim().trim_end_matches('/');
+            if trimmed.eq_ignore_ascii_case("off")
+                || trimmed.eq_ignore_ascii_case("none")
+                || trimmed.eq_ignore_ascii_case("disabled")
+            {
+                String::new()
+            } else if trimmed.is_empty() {
+                String::from(DEFAULT_CINEMA_RELAY_URL)
+            } else {
+                trimmed.to_string()
+            }
+        }
+        None => String::from(DEFAULT_CINEMA_RELAY_URL),
     }
 }
 
@@ -258,5 +363,23 @@ mod tests {
         assert_eq!(parsed.get("EMPTY").map(String::as_str), Some(""));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalizes_cinema_relay_url_defaults_and_opt_out() {
+        use super::{DEFAULT_CINEMA_RELAY_URL, normalize_cinema_relay_url};
+        assert_eq!(normalize_cinema_relay_url(None), DEFAULT_CINEMA_RELAY_URL);
+        assert_eq!(
+            normalize_cinema_relay_url(Some(String::from("  "))),
+            DEFAULT_CINEMA_RELAY_URL
+        );
+        assert_eq!(
+            normalize_cinema_relay_url(Some(String::from("https://example.com/relay/v1/"))),
+            "https://example.com/relay/v1"
+        );
+        assert_eq!(
+            normalize_cinema_relay_url(Some(String::from("off"))),
+            ""
+        );
     }
 }

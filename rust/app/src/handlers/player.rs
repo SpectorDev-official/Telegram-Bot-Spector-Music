@@ -22,11 +22,12 @@ use crate::markups::{Btn, add_helper_rows, player_rows, pv_back_rows, start_menu
 use crate::media;
 use crate::state::{AppState, PlaybackState, SetupCoverEntry, TelegramFileSource, now_unix_f64};
 use crate::telegram_helpers::{
-    answer_callback, check_join_status, delete_chat_messages, ensure_helper_ready,
-    fetch_single_user, get_chat_basic_info, has_group_player_permission, inspect_channel_member,
-    join_assistant_to_chat, next_run_id, play_with_retry, promote_helper_member,
-    resolve_helper_user, safe_edit_markup, safe_edit_rich, safe_reply_rich, safe_send_rich,
-    send_player_panel, spawn_panel_progress_updater, unban_helper_if_banned, user_display_mention,
+    acquire_or_reuse_video_permit, answer_callback, check_join_status, delete_chat_messages,
+    ensure_helper_ready, fetch_single_user, get_chat_basic_info, has_group_player_permission,
+    inspect_channel_member, join_assistant_to_chat, next_run_id, play_with_retry_at_profile,
+    promote_helper_member, resolve_helper_user, safe_edit_markup, safe_edit_rich, safe_reply_rich,
+    safe_send_rich, send_player_panel, spawn_panel_progress_updater, unban_helper_if_banned,
+    user_display_mention,
 };
 use crate::texts;
 
@@ -51,7 +52,7 @@ static CLEAR_PLAYER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(پاکسازی لیست مدیران|ClearListAdmin Player)$").unwrap());
 static PLAY_MEDIA_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(پخش|play)$").unwrap());
 static PLAYER_CB_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(pause|resume|stop|close|vup|vdown|mute|unmute|rw10|fw10|rw30|fw30|replay|looptoggle|skip)_(-?\d+)$").unwrap()
+    Regex::new(r"^(pause|resume|stop|close|vup|vdown|mute|unmute|rw10|fw10|rw30|fw30|rw60|fw60|rw300|fw300|replay|looptoggle|skip)_(-?\d+)$").unwrap()
 });
 
 pub async fn handle_message(state: &Arc<AppState>, msg: &IncomingMessage) -> bool {
@@ -355,11 +356,20 @@ pub async fn handle_participant_update(state: &Arc<AppState>, upd: &ParticipantU
             .unwrap_or_else(|| chat_id.to_string());
         let _ = state.db.delete_group(chat_id).await;
         let _ = state.db.record_kicked_group(chat_id, &title).await;
-        if let Some(d) = state.current_playing.write().await.remove(&chat_id) {
-            let _ = state.calls.leave(chat_id).await;
-            if !d.path.is_empty() && Path::new(&d.path).exists() {
-                let _ = tokio::fs::remove_file(&d.path).await;
-            }
+        let removed_playback = {
+            let lock = state.chat_lock(chat_id).await;
+            let _guard = lock.lock().await;
+            state.call_tokens.write().await.remove(&chat_id);
+            let calls = state.calls_for_chat(chat_id).await;
+            let removed = { state.current_playing.write().await.remove(&chat_id) };
+            let _ = tokio::time::timeout(Duration::from_secs(10), calls.leave(chat_id)).await;
+            removed
+        };
+        if let Some(d) = removed_playback
+            && !d.path.is_empty()
+            && Path::new(&d.path).exists()
+        {
+            let _ = tokio::fs::remove_file(&d.path).await;
         }
         if let Some(bot_info) = state.bot_user().await {
             let log_msg = texts::format_left_log_text(
@@ -527,6 +537,7 @@ async fn handle_install(state: &Arc<AppState>, msg: &IncomingMessage, chat_id: i
             player_vices: Vec::new(),
             voice_stats: Default::default(),
             preferred_helper_id: None,
+            ..Default::default()
         })
         .await;
 
@@ -1578,13 +1589,9 @@ async fn handle_play_media(
         .await
     {
         let _ = tokio::fs::remove_file(&dest_path).await;
+        delete_chat_messages(&state.bot, chat_id, &[status_id]).await;
         let err_out = friendly_error(&e.to_string(), "آماده سازی پخش");
-        if safe_edit_rich(state, chat_id, status_id, &err_out, None, true)
-            .await
-            .is_none()
-        {
-            safe_reply_rich(state, chat_id, reply, err_out, None).await;
-        }
+        safe_reply_rich(state, chat_id, reply, err_out, None).await;
         return;
     }
 
@@ -1657,6 +1664,7 @@ async fn handle_play_media(
             size_str: Some(file_size_str),
             download_url: None,
             file_id: None,
+            cinema_meta: None,
         };
         let _ = state.db.push_group_queue(chat_id, &item).await;
         let current_queue = state
@@ -1689,31 +1697,43 @@ async fn handle_play_media(
         return;
     }
 
-    if let Err(e) = play_with_retry(state, chat_id, &file_path_str, true).await {
+    let (effective_video, video_permit, profile) =
+        acquire_or_reuse_video_permit(state, None, is_video);
+
+    if let Err(e) = play_with_retry_at_profile(
+        state,
+        chat_id,
+        &file_path_str,
+        Duration::ZERO,
+        true,
+        Some(profile),
+    )
+    .await
+    {
+        drop(video_permit);
         drop(_guard);
         let _ = tokio::fs::remove_file(&dest_path).await;
+        delete_chat_messages(&state.bot, chat_id, &[status_id]).await;
         if e.contains("No audio source found") {
             let close = tag(emoji::CLOSE);
-            safe_edit_rich(
+            safe_reply_rich(
                 state,
                 chat_id,
-                status_id,
+                reply,
                 format!("<h4>{close} خطای فایل</h4><p>متأسفانه این فایل خراب است یا منبع صوتی ندارد.</p>"),
                 None,
-                true,
             )
             .await;
             return;
         }
         if e.contains("NoActiveGroupCall") || e.contains("GROUPCALL_INVALID") {
             let inbox = tag(emoji::INBOX);
-            safe_edit_rich(
+            safe_reply_rich(
                 state,
                 chat_id,
-                status_id,
+                reply,
                 format!("<h4>{inbox} ویس چت غیرفعال</h4><p>تماس صوتی گروه باز نیست؛ لطفاً ابتدا ویس چت را باز کنید.</p>"),
                 None,
-                true,
             )
             .await;
             return;
@@ -1731,20 +1751,10 @@ async fn handle_play_media(
         .any(|k| low.contains(k))
         {
             let rows = add_helper_rows();
-            if safe_edit_rich(state, chat_id, status_id, &msg_text, Some(&rows), true)
-                .await
-                .is_none()
-            {
-                safe_reply_rich(state, chat_id, reply, msg_text, Some(&rows)).await;
-            }
+            safe_reply_rich(state, chat_id, reply, msg_text, Some(&rows)).await;
             return;
         }
-        if safe_edit_rich(state, chat_id, status_id, &msg_text, None, true)
-            .await
-            .is_none()
-        {
-            safe_reply_rich(state, chat_id, reply, msg_text, None).await;
-        }
+        safe_reply_rich(state, chat_id, reply, msg_text, None).await;
         return;
     }
 
@@ -1778,7 +1788,7 @@ async fn handle_play_media(
         is_looping: false,
         requester_id: Some(user_id),
         run_id,
-        has_video: is_video,
+        has_video: effective_video,
         download_url: None,
         telegram_source: Some(TelegramFileSource {
             chat_id,
@@ -1787,6 +1797,8 @@ async fn handle_play_media(
         legacy_file_id: None,
         platform_label: String::from("از طریق تلگرام"),
         suppress_end_until: now_unix_f64() + 2.0,
+        cinema_meta: None,
+        video_permit,
     };
     state.current_playing.write().await.insert(chat_id, pb);
     drop(_guard);
@@ -1936,27 +1948,42 @@ async fn handle_player_cb(
         return;
     }
 
+    tracing::info!(
+        "Player panel callback chat={} uid={} msg_id={} action={}",
+        chat_id,
+        uid,
+        msg_id,
+        action
+    );
+
     let result: Result<(), String> = async {
         match action {
             "replay" => handle_replay_cb(state, query, chat_id, msg_id).await,
             "stop" => {
-                let lock = state.chat_lock(chat_id).await;
-                let _guard = lock.lock().await;
-                state.call_tokens.write().await.remove(&chat_id);
-                let calls = state.calls_for_chat(chat_id).await;
-                let _ = calls.leave(chat_id).await;
-                let removed = state.current_playing.write().await.remove(&chat_id);
-                let _ = state.db.clear_group_queue(chat_id).await;
-                drop(_guard);
+                let outcome = crate::telegram_helpers::stop_chat_playback(state, chat_id).await;
+                if let Some(ref err) = outcome.leave_error {
+                    tracing::warn!("Player stop leave failed in {chat_id}: {err}");
+                }
 
+                answer_callback(state, query, Some("⏹ پخش متوقف شد"), false).await;
+                let mut to_delete = Vec::new();
                 if msg_id != 0 {
-                    delete_chat_messages(&state.bot, chat_id, &[msg_id]).await;
+                    to_delete.push(msg_id);
+                }
+                if let Some(ref d) = outcome.stopped
+                    && let Some(pid) = d.panel_msg_id
+                    && pid != 0
+                    && pid != msg_id
+                {
+                    to_delete.push(pid);
+                }
+                if !to_delete.is_empty() {
+                    delete_chat_messages(&state.bot, chat_id, &to_delete).await;
                 }
                 let stopper = match fetch_single_user(&state.bot, uid.into()).await {
                     Some(u) => user_display_mention(&u),
                     None => html_mention(uid, "کاربر"),
                 };
-                answer_callback(state, query, None, false).await;
                 let stop = tag(emoji::STOP);
                 safe_send_rich(
                     state,
@@ -1967,12 +1994,6 @@ async fn handle_player_cb(
                     None,
                 )
                 .await;
-                if let Some(d) = removed
-                    && !d.path.is_empty()
-                    && Path::new(&d.path).exists()
-                {
-                    let _ = tokio::fs::remove_file(&d.path).await;
-                }
                 Ok(())
             }
             "skip" => handle_skip_cb(state, query, chat_id, msg_id).await,
@@ -2007,10 +2028,20 @@ async fn handle_player_cb(
                         .map(|h| h.user_id)
                         .unwrap_or(0)
                 };
-                calls
-                    .set_volume(chat_id, helper_id, new_vol * 100)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                if let Err(e) = calls.set_volume(chat_id, helper_id, new_vol * 100).await {
+                    let msg = e.to_string();
+                    if matches!(
+                        e,
+                        tgcalls::TgCallsError::NotJoined
+                            | tgcalls::TgCallsError::NoActiveGroupCall
+                            | tgcalls::TgCallsError::WorkerGone
+                    ) {
+                        return Err(msg);
+                    }
+                    tracing::warn!(
+                        "calls.set_volume non-fatal error in {chat_id} (helper={helper_id}, vol={new_vol}%): {msg}"
+                    );
+                }
                 {
                     let mut map = state.current_playing.write().await;
                     if let Some(entry) = map.get_mut(&chat_id) {
@@ -2084,6 +2115,9 @@ async fn handle_player_cb(
                             let mut map = state.current_playing.write().await;
                             if let Some(d) = map.get_mut(&chat_id) {
                                 d.offset += (d.started_at.elapsed().as_secs_f64() * d.speed) as i64;
+                                if d.duration > 0 {
+                                    d.offset = d.offset.min(d.duration);
+                                }
                                 d.is_paused = true;
                             }
                         }
@@ -2133,6 +2167,8 @@ async fn handle_player_cb(
                 let lock = state.chat_lock(chat_id).await;
                 let _guard = lock.lock().await;
                 if !state.current_playing.read().await.contains_key(&chat_id) {
+                    drop(_guard);
+                    answer_callback(state, query, Some("پخش فعالی یافت نشد"), true).await;
                     return Ok(());
                 }
                 let queue_len = state
@@ -2176,10 +2212,21 @@ async fn handle_player_cb(
                 controls::collapse_player_panel(state, query, chat_id, msg_id, uid).await;
                 Ok(())
             }
-            "rw10" | "fw10" | "rw30" | "fw30" => {
+            "rw10" | "fw10" | "rw30" | "fw30" | "rw60" | "fw60" | "rw300" | "fw300" => {
                 let lock = state.chat_lock(chat_id).await;
-                let _guard = lock.lock().await;
+                let Ok(_guard) = lock.try_lock() else {
+                    answer_callback(
+                        state,
+                        query,
+                        Some("⏳ عملیات قبلی در حال انجام است؛ لحظه‌ای صبر کنید."),
+                        false,
+                    )
+                    .await;
+                    return Ok(());
+                };
                 let Some(d) = state.current_playing.read().await.get(&chat_id).cloned() else {
+                    drop(_guard);
+                    answer_callback(state, query, Some("پخش فعالی یافت نشد"), true).await;
                     return Ok(());
                 };
                 let cur_offset = if d.is_paused {
@@ -2200,11 +2247,17 @@ async fn handle_player_cb(
                 if d.duration > 0 && new_offset > d.duration {
                     new_offset = (d.duration - 1).max(0);
                 }
-                let txt = if is_fwd {
-                    format!("⏩ {secs} ثانیه جلو")
+                let unit = if secs >= 60 && secs % 60 == 0 {
+                    format!("{} دقیقه", secs / 60)
                 } else {
-                    format!("⏪ {secs} ثانیه عقب")
+                    format!("{secs} ثانیه")
                 };
+                let txt = if is_fwd {
+                    format!("⏩ {unit} جلو")
+                } else {
+                    format!("⏪ {unit} عقب")
+                };
+                answer_callback(state, query, Some(&txt), false).await;
                 {
                     let mut map = state.current_playing.write().await;
                     if let Some(entry) = map.get_mut(&chat_id) {
@@ -2212,11 +2265,17 @@ async fn handle_player_cb(
                     }
                 }
                 let calls = state.calls_for_chat(chat_id).await;
+                let seek_profile = if d.has_video {
+                    state.config.default_video_profile()
+                } else {
+                    tgcalls::VideoProfile::audio_only()
+                };
                 calls
-                    .seek(
+                    .seek_with_profile(
                         chat_id,
                         &d.path,
                         std::time::Duration::from_secs(new_offset as u64),
+                        seek_profile,
                     )
                     .await
                     .map_err(|e| e.to_string())?;
@@ -2246,7 +2305,6 @@ async fn handle_player_cb(
                     }
                 }
                 drop(_guard);
-                answer_callback(state, query, Some(&txt), false).await;
                 update_cb_markup(state, chat_id, msg_id).await;
                 Ok(())
             }
@@ -2256,6 +2314,7 @@ async fn handle_player_cb(
     .await;
 
     if let Err(e) = result {
+        tracing::warn!("Player panel callback failed chat={chat_id} action={action}: {e}");
         let err_txt = friendly_error(&e, "کنترل پلیر");
         if !state.is_callback_answered(query.query_id).await {
             answer_callback(state, query, Some(&alert_text(&err_txt)), true).await;
@@ -2269,6 +2328,14 @@ async fn update_cb_markup(state: &Arc<AppState>, chat_id: i64, msg_id: i32) {
     if msg_id == 0 {
         return;
     }
+    let queue_len = state
+        .db
+        .get_group(chat_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|g| g.queue.len())
+        .unwrap_or(0);
     let Some(d) = state.current_playing.read().await.get(&chat_id).cloned() else {
         return;
     };
@@ -2280,14 +2347,6 @@ async fn update_cb_markup(state: &Arc<AppState>, chat_id: i64, msg_id: i32) {
     } else {
         d.offset + (d.started_at.elapsed().as_secs_f64() * d.speed) as i64
     };
-    let queue_len = state
-        .db
-        .get_group(chat_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|g| g.queue.len())
-        .unwrap_or(0);
     let rows = player_rows(
         chat_id,
         d.duration,
@@ -2297,7 +2356,7 @@ async fn update_cb_markup(state: &Arc<AppState>, chat_id: i64, msg_id: i32) {
         d.is_paused,
         d.is_looping,
         queue_len,
-        false,
+        d.duration >= 3600,
     );
     safe_edit_markup(state, chat_id, msg_id, &rows, true).await;
 }
@@ -2483,7 +2542,19 @@ async fn handle_replay_cb(
         return Ok(());
     }
 
-    if let Err(e) = play_with_retry(state, chat_id, &file_path, true).await {
+    let (effective_video, replay_permit, replay_profile) =
+        acquire_or_reuse_video_permit(state, None, old_data.has_video);
+    if let Err(e) = play_with_retry_at_profile(
+        state,
+        chat_id,
+        &file_path,
+        Duration::ZERO,
+        true,
+        Some(replay_profile),
+    )
+    .await
+    {
+        drop(replay_permit);
         drop(_guard);
         if let Some(sid) = status_id {
             delete_chat_messages(&state.bot, chat_id, &[sid]).await;
@@ -2533,12 +2604,14 @@ async fn handle_replay_cb(
         is_looping: false,
         requester_id: Some(query.user_id),
         run_id,
-        has_video: old_data.has_video,
+        has_video: effective_video,
         download_url: old_data.download_url,
         telegram_source: old_data.telegram_source,
         legacy_file_id: old_data.legacy_file_id,
         platform_label: old_data.platform_label,
         suppress_end_until: now_unix_f64() + 2.0,
+        cinema_meta: old_data.cinema_meta,
+        video_permit: replay_permit,
     };
     let duration = pb.duration;
     state.current_playing.write().await.insert(chat_id, pb);
@@ -2587,31 +2660,60 @@ async fn handle_skip_cb(
         .map(|g| g.queue)
         .unwrap_or_default();
     if queue_list.is_empty() {
+        drop(_guard);
         answer_callback(state, query, Some("⚠️ صف خالی است."), true).await;
         return Ok(());
     }
     let next_track = queue_list.remove(0);
+    let next_playable = if next_track.cinema_meta.is_some() {
+        crate::cinema::prepare_cinema_playback_url(state, &next_track.path, None).await
+    } else {
+        next_track.path.clone()
+    };
+    let prev_permit = {
+        state
+            .current_playing
+            .read()
+            .await
+            .get(&chat_id)
+            .and_then(|c| c.video_permit.clone())
+    };
+    let (effective_video, next_permit, next_profile) =
+        acquire_or_reuse_video_permit(state, prev_permit.clone(), next_track.has_video);
     {
         let mut map = state.current_playing.write().await;
         if let Some(entry) = map.get_mut(&chat_id) {
             entry.suppress_end_until = now_unix_f64() + 2.0;
         }
     }
-    play_with_retry(state, chat_id, &next_track.path, false).await?;
-    let _ = state.db.set_group_queue(chat_id, &queue_list).await;
-    answer_callback(state, query, Some("✅"), false).await;
-
-    if let Some(cur) = state.current_playing.read().await.get(&chat_id).cloned()
-        && !cur.path.is_empty()
-        && cur.path != next_track.path
-        && Path::new(&cur.path).exists()
+    if let Err(e) = play_with_retry_at_profile(
+        state,
+        chat_id,
+        &next_playable,
+        Duration::ZERO,
+        false,
+        Some(next_profile),
+    )
+    .await
     {
-        let _ = tokio::fs::remove_file(&cur.path).await;
+        if prev_permit.is_none()
+            && let Some(p) = next_permit
+        {
+            p.release();
+        }
+        drop(_guard);
+        return Err(e);
     }
-    if msg_id != 0 {
-        delete_chat_messages(&state.bot, chat_id, &[msg_id]).await;
-    }
+    let _ = state.db.set_group_queue(chat_id, &queue_list).await;
 
+    let prev_path = {
+        state
+            .current_playing
+            .read()
+            .await
+            .get(&chat_id)
+            .map(|c| c.path.clone())
+    };
     let new_run_id = next_run_id();
     let req_mention = next_track
         .requester_name
@@ -2629,7 +2731,7 @@ async fn handle_skip_cb(
         .unwrap_or(0);
     let heading = String::from("در حال پخش از صف");
     let pb = PlaybackState {
-        path: next_track.path.clone(),
+        path: next_playable.clone(),
         title: next_track.title.clone(),
         duration: next_track.duration,
         size_str: next_track
@@ -2653,14 +2755,31 @@ async fn handle_skip_cb(
         is_looping: false,
         requester_id: next_track.requester_id,
         run_id: new_run_id,
-        has_video: next_track.has_video,
+        has_video: effective_video,
         download_url: next_track.download_url.clone(),
         telegram_source: None,
         legacy_file_id: next_track.file_id.clone(),
         platform_label: next_track.track_type.clone(),
         suppress_end_until: now_unix_f64() + 2.0,
+        cinema_meta: next_track.cinema_meta.clone(),
+        video_permit: next_permit,
     };
-    state.current_playing.write().await.insert(chat_id, pb);
+    {
+        state.current_playing.write().await.insert(chat_id, pb);
+    }
+    drop(_guard);
+
+    answer_callback(state, query, Some("✅"), false).await;
+    if let Some(ref cur_path) = prev_path
+        && !cur_path.is_empty()
+        && cur_path != &next_playable
+        && Path::new(cur_path).exists()
+    {
+        let _ = tokio::fs::remove_file(cur_path).await;
+    }
+    if msg_id != 0 {
+        delete_chat_messages(&state.bot, chat_id, &[msg_id]).await;
+    }
 
     let rows = player_rows(
         chat_id,
@@ -2671,7 +2790,7 @@ async fn handle_skip_cb(
         false,
         false,
         queue_list.len(),
-        false,
+        next_track.duration >= 3600,
     );
     if let Some(pid) = send_player_panel(
         state,

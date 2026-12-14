@@ -38,21 +38,42 @@ pub fn help_menu_rows(menu: &str, requester_id: i64) -> Vec<Vec<Btn>> {
                     format!("help_text_link|{requester_id}"),
                 ),
             ],
-            vec![Btn::cb_icon(
-                emoji::TV,
-                "یوتیوب",
-                format!("help_text_youtube|{requester_id}"),
-            )],
-            vec![Btn::cb_icon(
-                emoji::REPEAT,
-                "حالت پخش (تکرار)",
-                format!("help_text_playmode|{requester_id}"),
-            )],
-            vec![Btn::cb_icon(
-                emoji::NOTE,
-                "افزودن به لیست انتظار",
-                format!("help_text_queueadd|{requester_id}"),
-            )],
+            vec![
+                Btn::cb_icon(
+                    emoji::TV,
+                    "یوتیوب",
+                    format!("help_text_youtube|{requester_id}"),
+                ),
+                Btn::cb_icon(
+                    emoji::VIDEO,
+                    "فیلم و سریال",
+                    format!("help_text_cinema|{requester_id}"),
+                ),
+            ],
+            vec![
+                Btn::cb_icon(
+                    emoji::INBOX,
+                    "دانلودر همه‌کاره لینک",
+                    format!("help_text_downloader|{requester_id}"),
+                ),
+                Btn::cb_icon(
+                    emoji::MIXER,
+                    "پنل پلیر و تنظیم رسانه",
+                    format!("help_text_playerpanel|{requester_id}"),
+                ),
+            ],
+            vec![
+                Btn::cb_icon(
+                    emoji::REPEAT,
+                    "حالت پخش (تکرار)",
+                    format!("help_text_playmode|{requester_id}"),
+                ),
+                Btn::cb_icon(
+                    emoji::NOTE,
+                    "لیست انتظار (صف)",
+                    format!("help_text_queueadd|{requester_id}"),
+                ),
+            ],
             vec![Btn::cb_icon(
                 emoji::BACK,
                 "بازگشت",
@@ -144,6 +165,11 @@ pub fn help_menu_rows(menu: &str, requester_id: i64) -> Vec<Vec<Btn>> {
                 emoji::MUSIC,
                 "پخش رسانه و حالت آن",
                 format!("help_menu_media|{requester_id}"),
+            )],
+            vec![Btn::cb_icon(
+                emoji::MIXER,
+                "پنل پلیر و تنظیم رسانه",
+                format!("help_text_panelmain|{requester_id}"),
             )],
             vec![
                 Btn::cb_icon(
@@ -298,25 +324,7 @@ pub async fn handle_callback(state: &Arc<AppState>, query: &CallbackQuery) -> bo
             .await;
             return true;
         }
-        let (display_text, back_target) = match topic {
-            "telegram" => (texts::text_telegram_html(), "media"),
-            "link" => (texts::text_melody_html(), "media"),
-            "youtube" => (texts::text_youtube_html(), "media"),
-            "owner" => (texts::text_deputy_html(), "user"),
-            "admin" => (texts::text_user_admin_html(), "user"),
-            "config" => (texts::text_config_html(), "user"),
-            "control" => (texts::text_control_html(), "admin"),
-            "pauseresume" => (texts::text_pause_resume_html(), "admin"),
-            "nextprev" => (texts::text_next_html(), "admin"),
-            "mute" => (texts::text_mute_html(), "admin"),
-            "userstats" => (texts::text_user_stats_html(), "admin"),
-            "call" => (texts::text_call_html(), "admin"),
-            "ping" => (texts::text_ping_html(), "admin"),
-            "playmode" => (texts::text_play_mode_html(), "media"),
-            "queueadd" => (texts::text_queue_mode_html(), "media"),
-            "seekfw" | "seekrw" => (texts::text_seek_html(), "seek"),
-            _ => (String::from("<p>متن این بخش هنوز تنظیم نشده است.</p>"), "main"),
-        };
+        let (display_text, back_target) = resolve_help_topic(topic);
         answer_callback(state, query, None, false).await;
         if let (Some(peer), Some(msg_id)) = (&query.chat_peer, query.message_id) {
             let chat_id = peer_to_bot_id(peer);
@@ -356,4 +364,82 @@ pub async fn handle_callback(state: &Arc<AppState>, query: &CallbackQuery) -> bo
     }
 
     false
+}
+
+pub(crate) fn resolve_help_topic(topic: &str) -> (String, &'static str) {
+    match topic {
+        "telegram" => (texts::text_telegram_html(), "media"),
+        "link" => (texts::text_melody_html(), "media"),
+        "youtube" => (texts::text_youtube_html(), "media"),
+        "owner" => (texts::text_deputy_html(), "user"),
+        "admin" => (texts::text_user_admin_html(), "user"),
+        "config" => (texts::text_config_html(), "user"),
+        "control" => (texts::text_control_html(), "admin"),
+        "pauseresume" => (texts::text_pause_resume_html(), "admin"),
+        "nextprev" => (texts::text_next_html(), "admin"),
+        "mute" => (texts::text_mute_html(), "admin"),
+        "userstats" => (texts::text_user_stats_html(), "admin"),
+        "call" => (texts::text_call_html(), "admin"),
+        "ping" => (texts::text_ping_html(), "admin"),
+        "playmode" => (texts::text_play_mode_html(), "media"),
+        "queueadd" => (texts::text_queue_mode_html(), "media"),
+        "cinema" => (texts::text_cinema_html(), "media"),
+        "downloader" => (texts::text_downloader_html(), "media"),
+        "playerpanel" => (texts::text_player_panel_html(), "media"),
+        "panelmain" => (texts::text_player_panel_html(), "main"),
+        "seekfw" | "seekrw" => (texts::text_seek_html(), "seek"),
+        _ => (String::from("<p>متن این بخش هنوز تنظیم نشده است.</p>"), "main"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_menus_expose_player_panel_and_resolve_every_topic() {
+        let uid = 4242_i64;
+        for menu in ["main", "media", "admin", "user", "seek"] {
+            let rows = help_menu_rows(menu, uid);
+            for row in rows {
+                for btn in row {
+                    if let Btn::Callback { data: cb, .. } = &btn
+                        && let Some(caps) = HELP_TEXT_RE.captures(cb)
+                    {
+                        let (html, back) = resolve_help_topic(&caps[1]);
+                        assert!(
+                            !html.contains("هنوز تنظیم نشده"),
+                            "unresolved help topic {} from menu {}",
+                            &caps[1],
+                            menu
+                        );
+                        assert!(matches!(
+                            back,
+                            "main" | "media" | "admin" | "user" | "seek"
+                        ));
+                    }
+                }
+            }
+        }
+
+        let main_callbacks: Vec<String> = help_menu_rows("main", uid)
+            .into_iter()
+            .flatten()
+            .filter_map(|b| match b {
+                Btn::Callback { data, .. } => Some(data),
+                _ => None,
+            })
+            .collect();
+        assert!(main_callbacks.contains(&format!("help_text_panelmain|{uid}")));
+
+        let media_callbacks: Vec<String> = help_menu_rows("media", uid)
+            .into_iter()
+            .flatten()
+            .filter_map(|b| match b {
+                Btn::Callback { data, .. } => Some(data),
+                _ => None,
+            })
+            .collect();
+        assert!(media_callbacks.contains(&format!("help_text_playerpanel|{uid}")));
+    }
 }

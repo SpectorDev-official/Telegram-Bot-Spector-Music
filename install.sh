@@ -502,7 +502,7 @@ get_local_version() {
         sha="$(git -C "$BOT_DIR" rev-parse --short HEAD 2>/dev/null || true)"
         [ -n "$sha" ] && { printf '%s' "$sha"; return 0; }
     fi
-    printf 'v2.0.0-rust'
+    printf 'v2.1.0-rust'
 }
 
 json_extract_field() {
@@ -752,12 +752,36 @@ install_portable_deno() {
 }
 
 ensure_silence_asset() {
-    mkdir -p "$DOWNLOADS_DIR" "$SESSIONS_DIR" "$ASSETS_DIR" "$RUST_BIN_DIR" "$BIN_DIR"
+    mkdir -p "$DOWNLOADS_DIR" "$SESSIONS_DIR" "$ASSETS_DIR" "$ASSETS_DIR/fonts" "$RUST_BIN_DIR" "$BIN_DIR"
     chmod 700 "$SESSIONS_DIR" 2>/dev/null || true
     if [ ! -f "$ASSETS_DIR/silence.mp3" ] && command -v ffmpeg >/dev/null 2>&1; then
         step_msg "Generating assets/silence.mp3..."
         ffmpeg -y -loglevel error -f lavfi -i anullsrc=r=48000:cl=stereo -t 1 -q:a 9 -acodec libmp3lame "$ASSETS_DIR/silence.mp3"
         ok_msg "Generated assets/silence.mp3."
+    fi
+
+    local font_target="$ASSETS_DIR/fonts/Vazirmatn-Bold.ttf"
+    if [ ! -f "$font_target" ]; then
+        local cand=""
+        for cand in \
+            "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Bold.ttf" \
+            "/usr/share/fonts/vazirmatn/Vazirmatn-Bold.ttf"; do
+            if [ -f "$cand" ]; then
+                cp -f "$cand" "$font_target"
+                ok_msg "Copied subtitle font asset ($font_target)."
+                break
+            fi
+        done
+    fi
+    if [ ! -f "$font_target" ] && [ "${PKG_MGR:-}" = "apt" ]; then
+        run_pkg_install fonts-vazirmatn >/dev/null 2>&1 || true
+        if [ -f "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Bold.ttf" ]; then
+            cp -f "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Bold.ttf" "$font_target"
+            ok_msg "Installed Vazirmatn-Bold subtitle font ($font_target)."
+        fi
+    fi
+    if [ ! -f "$font_target" ] && [ ! -f "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Bold.ttf" ]; then
+        warn_msg "Vazirmatn-Bold.ttf not found in assets/fonts or system fonts; live Persian subtitles may fall back."
     fi
 }
 
@@ -1155,6 +1179,11 @@ write_env_file() {
     local api_id="$1" api_hash="$2" bot_token="$3" sudo_id="$4"
     local mongo_uri="$5" helper_username="$6" log_group_id="$7"
     local default_cover_url="$8" session_string="$9"
+    local cinema_cache_chat_id="${10:-}"
+    local cinema_relay_url="${11:-}"
+    local movra_api_url="${12:-}"
+    local movra_license_key="${13:-}"
+    local max_concurrent_video_vc="${14:-}"
 
     local tmp_env
     tmp_env="$(mktemp)"
@@ -1169,7 +1198,12 @@ HELPER_USERNAME="$(printf '%s' "$helper_username" | sed 's/"/\\"/g')"
 LOG_GROUP_ID="$(printf '%s' "$log_group_id" | sed 's/"/\\"/g')"
 DEFAULT_COVER_URL="$(printf '%s' "$default_cover_url" | sed 's/"/\\"/g')"
 SESSION_STRING="$(printf '%s' "$session_string" | sed 's/"/\\"/g')"
+CINEMA_CACHE_CHAT_ID="$(printf '%s' "$cinema_cache_chat_id" | sed 's/"/\\"/g')"
 EOF
+    [ -n "$cinema_relay_url" ] && printf 'CINEMA_RELAY_URL="%s"\n' "$(printf '%s' "$cinema_relay_url" | sed 's/"/\\"/g')" >> "$tmp_env"
+    [ -n "$movra_api_url" ] && printf 'MOVRA_API_URL="%s"\n' "$(printf '%s' "$movra_api_url" | sed 's/"/\\"/g')" >> "$tmp_env"
+    [ -n "$movra_license_key" ] && printf 'MOVRA_LICENSE_KEY="%s"\n' "$(printf '%s' "$movra_license_key" | sed 's/"/\\"/g')" >> "$tmp_env"
+    [ -n "$max_concurrent_video_vc" ] && printf 'MAX_CONCURRENT_VIDEO_VC="%s"\n' "$(printf '%s' "$max_concurrent_video_vc" | sed 's/"/\\"/g')" >> "$tmp_env"
     chmod 600 "$tmp_env"
     mv -f "$tmp_env" "$ENV_FILE"
     ok_msg "Saved encrypted-permission config at $ENV_FILE (0600)."
@@ -1258,6 +1292,7 @@ run_interactive_config_wizard() {
     printf '\n  %s[Step 3/5] Bot Credentials & Database Configuration%s\n\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
 
     local ex_api_id ex_api_hash ex_bot_token ex_sudo_id ex_mongo ex_helper ex_log ex_cover ex_ss
+    local ex_cache_chat ex_relay ex_movra_url ex_movra_key ex_max_vvc
     ex_api_id="$(read_env_var "API_ID")"
     ex_api_hash="$(read_env_var "API_HASH")"
     ex_bot_token="$(read_env_var "BOT_TOKEN")"
@@ -1268,8 +1303,13 @@ run_interactive_config_wizard() {
     ex_log="$(read_env_var "LOG_GROUP_ID")"
     ex_cover="$(read_env_var "DEFAULT_COVER_URL")"
     ex_ss="$(read_env_var "SESSION_STRING")"
+    ex_cache_chat="$(read_env_var "CINEMA_CACHE_CHAT_ID")"
+    ex_relay="$(read_env_var "CINEMA_RELAY_URL")"
+    ex_movra_url="$(read_env_var "MOVRA_API_URL")"
+    ex_movra_key="$(read_env_var "MOVRA_LICENSE_KEY")"
+    ex_max_vvc="$(read_env_var "MAX_CONCURRENT_VIDEO_VC")"
 
-    local api_id api_hash bot_token sudo_id mongo_uri helper_username log_group_id default_cover_url session_string
+    local api_id api_hash bot_token sudo_id mongo_uri helper_username log_group_id default_cover_url session_string cinema_cache_chat_id
 
     while :; do
         if ! prompt_input "Telegram API_ID (from my.telegram.org)" "$ex_api_id" api_id; then
@@ -1344,10 +1384,12 @@ run_interactive_config_wizard() {
     prompt_input "Default Helper @username (optional, auto-detected on login)" "$ex_helper" helper_username
     prompt_input "Log Group ID (e.g. -100... or blank)" "$ex_log" log_group_id
     prompt_input "Default Player Cover Image/GIF URL (optional HTTPS URL)" "$ex_cover" default_cover_url
+    prompt_input "Media Cache Archive Channel ID (optional -100..., also editable live via 'پنل کش')" "$ex_cache_chat" cinema_cache_chat_id
     session_string="$ex_ss"
 
     write_env_file "$api_id" "$api_hash" "$bot_token" "$sudo_id" "$mongo_uri" \
-        "$helper_username" "$log_group_id" "$default_cover_url" "$session_string"
+        "$helper_username" "$log_group_id" "$default_cover_url" "$session_string" \
+        "$cinema_cache_chat_id" "$ex_relay" "$ex_movra_url" "$ex_movra_key" "$ex_max_vvc"
     write_launchers 0
 }
 
@@ -1459,9 +1501,15 @@ update_env_key() {
 run_preflight_check() {
     printf '\n  %s[Step 5/5] Verifying Binary, Database, Sessions & Media Stack%s\n' "${C_VIOLET}${C_BOLD}" "${C_RESET}"
     load_runtime_env
+    ensure_silence_asset
     local mongo_uri="${MONGO_DB_URI:-}"
     if is_local_mongo_uri "$mongo_uri"; then
         ensure_local_mongo_running || true
+    fi
+    if [ -f "$ASSETS_DIR/fonts/Vazirmatn-Bold.ttf" ] || [ -f "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Bold.ttf" ]; then
+        ok_msg "Subtitle font ready (Vazirmatn-Bold)."
+    else
+        warn_msg "Subtitle font missing; run update or place Vazirmatn-Bold.ttf in assets/fonts/."
     fi
     if [ -x "$START_RUST_SCRIPT" ]; then
         if "$START_RUST_SCRIPT" --check; then
