@@ -2,14 +2,16 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use ferogram::{
-    ForwardOptions, tl,
+    ForwardOptions, InputMessage, tl,
     update::{CallbackQuery, IncomingMessage},
 };
 use regex::Regex;
 
 use crate::bot_api::{self, ReplyTarget};
 use crate::emoji::{self, tag};
-use crate::format::{escape_html, friendly_error, html_mention, peer_to_bot_id};
+use crate::format::{
+    escape_html, format_bytes_compact, friendly_error, html_mention, peer_to_bot_id,
+};
 use crate::markups::Btn;
 use crate::state::{AppState, OwnerInputState, PanelMeta};
 use crate::telegram_helpers::{
@@ -20,7 +22,7 @@ use crate::texts;
 
 static OWNER_PANEL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^(owner_.*|back_to_owner_panel|ask_limit_num|toggle_.*|close_panel|reopen_owner_panel|add_fsub_channel|del_fsub_channel|view_fsub_.*|remove_fsub_.*|edit_fsub_.*|get_active_list_file|get_kicked_list_file|ask_min_member|toggle_mod_.*|broadcast_.*|cancel_input_.*|add_sudo_btn|del_sudo_btn|remove_sudo_list_.*|view_sudo_.*|sudo_panel_home|report_to_owner|remove_owner_list_.*|add_owner_btn|del_owner_btn|promote_to_owner_.*|owner_vicelist|owner_addvice|add_vice_btn|remove_vice_list_.*|promote_to_vice_.*)$",
+        r"^(owner_.*|cache_.*|back_to_owner_panel|ask_limit_num|toggle_.*|close_panel|reopen_owner_panel|add_fsub_channel|del_fsub_channel|view_fsub_.*|remove_fsub_.*|edit_fsub_.*|get_active_list_file|get_kicked_list_file|ask_min_member|toggle_mod_.*|broadcast_.*|cancel_input_.*|add_sudo_btn|del_sudo_btn|remove_sudo_list_.*|view_sudo_.*|sudo_panel_home|report_to_owner|remove_owner_list_.*|add_owner_btn|del_owner_btn|promote_to_owner_.*|owner_vicelist|owner_addvice|add_vice_btn|remove_vice_list_.*|promote_to_vice_.*)$",
     )
     .unwrap()
 });
@@ -78,6 +80,7 @@ fn required_panel_role(data: &str) -> Option<PanelRoleRequired> {
             | "toggle_mod_yt"
             | "toggle_mod_mz"
             | "toggle_mod_md"
+            | "toggle_mod_cinema"
             | "owner_sudo"
             | "add_sudo_btn"
             | "del_sudo_btn"
@@ -92,6 +95,14 @@ fn required_panel_role(data: &str) -> Option<PanelRoleRequired> {
     if matches!(
         data,
         "owner_stats"
+            | "owner_cache"
+            | "cache_set_btn"
+            | "cache_test_btn"
+            | "cache_clear_btn"
+            | "cache_clear_confirm"
+            | "cache_reset_env_btn"
+            | "cache_disable_btn"
+            | "cancel_input_cache"
             | "owner_broadcast"
             | "broadcast_msg_pv"
             | "broadcast_msg_group"
@@ -130,7 +141,7 @@ static REM_SUDO_RE: LazyLock<Regex> =
 static AZL_SUDO_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^عزل سودو(?:\s+(@\w+|\d+))?$").unwrap());
 static TOGGLE_MOD_TXT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(یوتیوب|ملودی|موزیکدل) (روشن|خاموش)$").unwrap());
+    LazyLock::new(|| Regex::new(r"^(یوتیوب|ملودی|موزیکدل|سینما) (روشن|خاموش)$").unwrap());
 static TOGGLE_FSUB_TXT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^وضعیت جوین (روشن|خاموش)$").unwrap());
 static SET_LIMIT_TXT_RE: LazyLock<Regex> =
@@ -139,6 +150,8 @@ static TOGGLE_LIMIT_TXT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^محدودیت نصب (روشن|خاموش)$").unwrap());
 static TOGGLE_LEAVE_TXT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^خروج خودکار (روشن|خاموش)$").unwrap());
+static SET_CACHE_TXT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:تنظیم کانال کش|کانال کش)(?:\s+(.+))?$").unwrap());
 
 pub fn is_god(state: &AppState, user_id: i64) -> bool {
     user_id == state.config.sudo_id
@@ -193,6 +206,11 @@ async fn owner_keyboard(state: &AppState, user_id: i64) -> Vec<Vec<Btn>> {
         Btn::cb_icon(emoji::GEAR, "تنظیمات", "owner_settings"),
         Btn::cb_icon(emoji::CHANNEL, "پیام همگانی", "owner_broadcast"),
     ]);
+    rows.push(vec![Btn::cb_icon(
+        emoji::PACKAGE,
+        "کانال کش مدیا",
+        "owner_cache",
+    )]);
     rows.push(vec![
         Btn::cb_icon(emoji::WRENCH, "مدیریت سودو", "owner_sudo"),
         Btn::cb_icon(emoji::NOTE, "لیست سودو", "owner_sudolist"),
@@ -220,6 +238,11 @@ fn sudo_keyboard() -> Vec<Vec<Btn>> {
             Btn::cb_icon(emoji::FOLDER, "نصب های فعال", "get_active_list_file"),
             Btn::cb_icon(emoji::CHANNEL, "پیام همگانی", "owner_broadcast"),
         ],
+        vec![Btn::cb_icon(
+            emoji::PACKAGE,
+            "کانال کش مدیا",
+            "owner_cache",
+        )],
         vec![
             Btn::cb_icon(emoji::NOTE, "لیست سودوها", "owner_sudolist"),
             Btn::cb_icon(emoji::BOOK, "راهنما", "owner_help"),
@@ -346,11 +369,13 @@ async fn settings_panel_data(state: &AppState) -> (String, Vec<Vec<Btn>>) {
 <tr><td><b>پخش یوتیوب</b></td><td>{}</td></tr>
 <tr><td><b>پخش ملودی</b></td><td>{}</td></tr>
 <tr><td><b>جستجوی سریع موزیک</b></td><td>{}</td></tr>
+<tr><td><b>سینما (فیلم و سریال)</b></td><td>{}</td></tr>
 </table>
 <footer>عدد صفر برای حداقل ممبر به معنای بدون محدودیت است</footer>"#,
         state_word(m.yt),
         state_word(m.mz),
-        state_word(m.md)
+        state_word(m.md),
+        state_word(m.cinema)
     );
     let btn_yt = if m.yt {
         Btn::cb_icon(emoji::CHECK, "پخش یوتیوب فعال", "toggle_mod_yt")
@@ -367,6 +392,11 @@ async fn settings_panel_data(state: &AppState) -> (String, Vec<Vec<Btn>>) {
     } else {
         Btn::cb_icon(emoji::CLOSE, "پخش موزیکدل غیرفعال", "toggle_mod_md")
     };
+    let btn_cinema = if m.cinema {
+        Btn::cb_icon(emoji::CHECK, "سینما (فیلم و سریال) فعال", "toggle_mod_cinema")
+    } else {
+        Btn::cb_icon(emoji::CLOSE, "سینما (فیلم و سریال) غیرفعال", "toggle_mod_cinema")
+    };
     let rows = vec![
         vec![Btn::cb_icon(
             emoji::USERS,
@@ -376,6 +406,7 @@ async fn settings_panel_data(state: &AppState) -> (String, Vec<Vec<Btn>>) {
         vec![btn_yt],
         vec![btn_mz],
         vec![btn_md],
+        vec![btn_cinema],
         vec![Btn::cb_icon(emoji::BACK, "بازگشت", "back_to_owner_panel")],
     ];
     (html, rows)
@@ -838,6 +869,52 @@ pub async fn handle_input_state_if_waiting(state: &Arc<AppState>, msg: &Incoming
                 .await;
             return true;
         }
+        OwnerInputState::SetCacheChannel { reply: panel_reply }
+            if is_sudo(state, user_id).await =>
+        {
+            let forwarded_cid = extract_forwarded_channel_id(msg);
+            let parsed = if let Some(cid) = forwarded_cid {
+                Ok(CacheChannelTarget::ChatId(cid))
+            } else if let Some(raw_text) = msg.text().map(str::trim) {
+                parse_cache_channel_spec(raw_text)
+            } else {
+                Err("لطفا آیدی عددی کانال، یوزرنیم (@channel)، لینک پست یا یک پیام فروارد شده از کانال بفرستید.")
+            };
+            match parsed {
+                Ok(target) => {
+                    state.owner_input_states.write().await.remove(&user_id);
+                    verify_and_save_cache_channel(
+                        state,
+                        chat_id,
+                        msg_reply,
+                        panel_reply,
+                        user_id,
+                        target,
+                    )
+                    .await;
+                }
+                Err(reason) => {
+                    let cancel_rows = vec![vec![Btn::cb_icon(
+                        emoji::BACK,
+                        "انصراف و بازگشت",
+                        "cancel_input_cache",
+                    )]];
+                    safe_reply_rich(
+                        state,
+                        chat_id,
+                        msg_reply,
+                        format!(
+                            "<h4>{} ورودی نامعتبر است</h4><p>{}</p>",
+                            tag(emoji::WARN),
+                            escape_html(reason)
+                        ),
+                        Some(&cancel_rows),
+                    )
+                    .await;
+                }
+            }
+            return true;
+        }
         _ => {}
     }
 
@@ -888,6 +965,43 @@ pub async fn handle_message(state: &Arc<AppState>, msg: &IncomingMessage) -> boo
         )
         .await
         {
+            track_panel_message(state, chat_id, mid, user_id, reply).await;
+        }
+        return true;
+    }
+
+    if text == "پنل کش" || SET_CACHE_TXT_RE.is_match(text) {
+        if !is_sudo(state, user_id).await {
+            return true;
+        }
+        if let Some(caps) = SET_CACHE_TXT_RE.captures(text)
+            && let Some(arg) = caps.get(1).map(|m| m.as_str().trim())
+            && !arg.is_empty()
+        {
+            match parse_cache_channel_spec(arg) {
+                Ok(target) => {
+                    verify_and_save_cache_channel(state, chat_id, reply, reply, user_id, target)
+                        .await;
+                }
+                Err(reason) => {
+                    safe_reply_rich(
+                        state,
+                        chat_id,
+                        reply,
+                        format!(
+                            "<h4>{} فرمت کانال نامعتبر است</h4><p>{}</p>",
+                            tag(emoji::WARN),
+                            escape_html(reason)
+                        ),
+                        None,
+                    )
+                    .await;
+                }
+            }
+            return true;
+        }
+        let (html, rows) = cache_panel_data(state, user_id).await;
+        if let Some(mid) = safe_reply_rich(state, chat_id, reply, html, Some(&rows)).await {
             track_panel_message(state, chat_id, mid, user_id, reply).await;
         }
         return true;
@@ -1377,6 +1491,7 @@ pub async fn handle_message(state: &Arc<AppState>, msg: &IncomingMessage) -> boo
         let key = match name {
             "یوتیوب" => "yt",
             "ملودی" => "mz",
+            "سینما" => "cinema",
             _ => "md",
         };
         let active = state_str == "روشن";
@@ -2167,12 +2282,13 @@ pub async fn handle_callback(state: &Arc<AppState>, query: &CallbackQuery) -> bo
             let (html, rows) = settings_panel_data(state).await;
             replace_panel_msg(state, chat_id, msg_id, user_id, &html, &rows).await;
         }
-        "toggle_mod_yt" | "toggle_mod_mz" | "toggle_mod_md" => {
+        "toggle_mod_yt" | "toggle_mod_mz" | "toggle_mod_md" | "toggle_mod_cinema" => {
             answer_callback(state, query, None, false).await;
             let m = state.db.get_module_settings().await.unwrap_or_default();
             let (key, next_val) = match data {
                 "toggle_mod_yt" => ("yt", !m.yt),
                 "toggle_mod_mz" => ("mz", !m.mz),
+                "toggle_mod_cinema" => ("cinema", !m.cinema),
                 _ => ("md", !m.md),
             };
             let _ = state.db.set_module_flag(key, next_val).await;
@@ -2365,6 +2481,160 @@ pub async fn handle_callback(state: &Arc<AppState>, query: &CallbackQuery) -> bo
             let s = state.db.get_install_settings().await.unwrap_or_default();
             let _ = state.db.set_install_auto_leave(!s.auto_leave).await;
             let (html, rows) = limit_panel_data(state).await;
+            safe_edit_rich(state, chat_id, msg_id, html, Some(&rows), true).await;
+        }
+        "owner_cache" => {
+            answer_callback(state, query, None, false).await;
+            let (html, rows) = cache_panel_data(state, user_id).await;
+            safe_edit_rich(state, chat_id, msg_id, html, Some(&rows), true).await;
+        }
+        "cache_set_btn" => {
+            answer_callback(state, query, None, false).await;
+            state
+                .owner_input_states
+                .write()
+                .await
+                .insert(user_id, OwnerInputState::SetCacheChannel { reply: stored_reply });
+            let rows = vec![vec![Btn::cb_icon(
+                emoji::BACK,
+                "انصراف و بازگشت",
+                "cancel_input_cache",
+            )]];
+            let hint_html = format!(
+                "<h4>{} تنظیم کانال کش جهانی</h4>\
+                 <p>یک کانال اختصاصی (عمومی یا خصوصی) برای ذخیره و ارسال آنی فایل‌های تلگرام معرفی کنید. ربات را پیش از ثبت در آن کانال <b>ادمین با دسترسی ارسال پیام</b> کنید.</p>\
+                 <ul>\
+                 <li>ارسال آیدی عددی: <code>-1001234567890</code></li>\
+                 <li>ارسال یوزرنیم یا لینک: <code>@MyArchiveChannel</code> یا <code>https://t.me/c/...</code></li>\
+                 <li><b>ساده‌ترین روش:</b> یک پیام از داخل خود کانال را همین‌جا فروارد کنید!</li>\
+                 </ul>",
+                tag(emoji::PACKAGE)
+            );
+            replace_panel_msg(state, chat_id, msg_id, user_id, &hint_html, &rows).await;
+        }
+        "cancel_input_cache" => {
+            answer_callback(state, query, None, false).await;
+            state.owner_input_states.write().await.remove(&user_id);
+            let (html, rows) = cache_panel_data(state, user_id).await;
+            replace_panel_msg(state, chat_id, msg_id, user_id, &html, &rows).await;
+        }
+        "cache_test_btn" => {
+            let effective = state.effective_cache_chat_id().await;
+            if effective == 0 {
+                answer_callback(
+                    state,
+                    query,
+                    Some("ابتدا کانال کش را تنظیم کنید."),
+                    true,
+                )
+                .await;
+                return true;
+            }
+            answer_callback(state, query, Some("در حال تست ارسال و حذف در کانال کش…"), false)
+                .await;
+            let check_res = check_and_sync_cache_channel_metadata(state, effective, user_id).await;
+            match check_res {
+                Ok((title, uname)) => {
+                    let label = match uname {
+                        Some(u) => format!("{title} (@{u})"),
+                        None => title,
+                    };
+                    let (html, rows) = cache_panel_data_with_note(
+                        state,
+                        user_id,
+                        Some(&format!(
+                            "{} دسترسی ارسال و حذف ربات در کانال <b>{}</b> تایید شد.",
+                            tag(emoji::CHECK),
+                            escape_html(&label)
+                        )),
+                    )
+                    .await;
+                    safe_edit_rich(state, chat_id, msg_id, html, Some(&rows), true).await;
+                }
+                Err(err_msg) => {
+                    delete_chat_messages(&state.bot, chat_id, &[msg_id]).await;
+                    let (html, rows) = cache_panel_data_with_note(
+                        state,
+                        user_id,
+                        Some(&format!(
+                            "{} <b>تست ناموفق:</b> {}",
+                            tag(emoji::WARN),
+                            escape_html(&err_msg)
+                        )),
+                    )
+                    .await;
+                    if let Some(mid) =
+                        safe_reply_rich(state, chat_id, stored_reply, html, Some(&rows)).await
+                    {
+                        track_panel_message(state, chat_id, mid, user_id, stored_reply).await;
+                    }
+                }
+            }
+        }
+        "cache_disable_btn" => {
+            answer_callback(state, query, Some("آرشیو در کانال کش غیرفعال شد."), false).await;
+            let _ = state.db.set_media_cache_chat_id(0, None, None, user_id).await;
+            state.set_archive_chat_override_cached(Some(0)).await;
+            let (html, rows) = cache_panel_data_with_note(
+                state,
+                user_id,
+                Some(&format!(
+                    "{} ذخیره خودکار در کانال کش متوقف شد و فایل‌ها مستقیماً در چت ارسال می‌شوند.",
+                    tag(emoji::CHECK)
+                )),
+            )
+            .await;
+            safe_edit_rich(state, chat_id, msg_id, html, Some(&rows), true).await;
+        }
+        "cache_reset_env_btn" => {
+            answer_callback(state, query, Some("تنظیم به مقدار .env برگشت."), false).await;
+            let _ = state.db.reset_media_cache_setting().await;
+            state.set_archive_chat_override_cached(None).await;
+            let (html, rows) = cache_panel_data_with_note(
+                state,
+                user_id,
+                Some(&format!(
+                    "{} مقدار کانال کش به پیش‌فرض فایل تنظیمات سرور (.env) بازگردانده شد.",
+                    tag(emoji::REPLAY)
+                )),
+            )
+            .await;
+            safe_edit_rich(state, chat_id, msg_id, html, Some(&rows), true).await;
+        }
+        "cache_clear_btn" => {
+            answer_callback(state, query, None, false).await;
+            let rows = vec![
+                vec![
+                    Btn::cb_icon(emoji::TRASH, "بله، ایندکس کش پاک شود", "cache_clear_confirm"),
+                    Btn::cb_icon(emoji::BACK, "انصراف", "owner_cache"),
+                ],
+            ];
+            let html = format!(
+                "<h4>{} تایید پاک‌سازی ایندکس کش</h4><p>با این کار لیست فایل‌های کش‌شده در دیتابیس (سینما، یوتیوب، ملودی و لینک مستقیم) پاک می‌شود؛ پیام‌های داخل کانال شما حذف نمی‌شوند و درخواست‌های بعدی دوباره کش می‌سازند.</p>",
+                tag(emoji::WARN)
+            );
+            safe_edit_rich(state, chat_id, msg_id, html, Some(&rows), true).await;
+        }
+        "cache_clear_confirm" => {
+            let (c_del, m_del) = state.db.clear_all_media_caches().await.unwrap_or((0, 0));
+            answer_callback(
+                state,
+                query,
+                Some(&format!("پاکسازی شد: {} سینما و {} مدیا", c_del, m_del)),
+                false,
+            )
+            .await;
+            let (html, rows) = cache_panel_data_with_note(
+                state,
+                user_id,
+                Some(&format!(
+                    "{} ایندکس کش پاک‌سازی شد (<code>{}</code> سینما + <code>{}</code> موزیک/مدیا).",
+                    tag(emoji::CHECK),
+                    c_del,
+                    m_del
+                )),
+            )
+            .await;
             safe_edit_rich(state, chat_id, msg_id, html, Some(&rows), true).await;
         }
         _ => {}
@@ -3052,12 +3322,308 @@ async fn send_txt_bytes(
         Err(e) => {
             let err_txt = friendly_error(&e.to_string(), ctx);
             if let Some(sid) = status_id {
-                safe_edit_rich(state, chat_id, sid, err_txt, None, true).await;
-            } else {
-                safe_reply_rich(state, chat_id, reply, err_txt, None).await;
+                delete_chat_messages(&state.bot, chat_id, &[sid]).await;
             }
+            safe_reply_rich(state, chat_id, reply, err_txt, None).await;
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CacheChannelTarget {
+    ChatId(i64),
+    Username(String),
+}
+
+fn extract_forwarded_channel_id(msg: &IncomingMessage) -> Option<i64> {
+    let tl::enums::MessageFwdHeader::MessageFwdHeader(fwd) = msg.forward_header()?;
+    let peer = fwd.from_id.as_ref().or(fwd.saved_from_peer.as_ref())?;
+    match peer {
+        tl::enums::Peer::Channel(_) => Some(peer_to_bot_id(peer)),
+        _ => None,
+    }
+}
+
+fn parse_cache_channel_spec(raw: &str) -> Result<CacheChannelTarget, &'static str> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("مقدار کانال خالی است.");
+    }
+    if let Ok(cid) = s.parse::<i64>() {
+        if cid < 0 {
+            return Ok(CacheChannelTarget::ChatId(cid));
+        }
+        return Err("آیدی عددی کانال یا سوپرگروه باید منفی باشد (مثال: -1001234567890).");
+    }
+
+    let cleaned = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .unwrap_or(s);
+
+    if let Some(after_tme) = cleaned
+        .strip_prefix("t.me/")
+        .or_else(|| cleaned.strip_prefix("telegram.me/"))
+    {
+        let parts: Vec<&str> = after_tme.trim_start_matches('/').split('/').collect();
+        if parts.first().copied() == Some("c")
+            && let Some(raw_cid) = parts.get(1)
+            && !raw_cid.is_empty()
+            && raw_cid.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(cid) = format!("-100{raw_cid}").parse::<i64>()
+        {
+            return Ok(CacheChannelTarget::ChatId(cid));
+        }
+        if let Some(first) = parts.first().copied()
+            && !first.is_empty()
+            && first != "+"
+            && !first.starts_with("joinchat")
+            && !first.starts_with('+')
+        {
+            let uname = first.trim_start_matches('@');
+            if uname.len() >= 4
+                && uname
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return Ok(CacheChannelTarget::Username(format!("@{uname}")));
+            }
+        }
+        return Err("لینک دعوت خصوصی (+) قابل استفاده نیست؛ از لینک پست کانال، آیدی عددی یا فروارد یک پیام استفاده کنید.");
+    }
+
+    let uname = s.trim_start_matches('@');
+    if uname.len() >= 4
+        && uname
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && uname.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+    {
+        return Ok(CacheChannelTarget::Username(format!("@{uname}")));
+    }
+
+    Err("فرمت نامعتبر است؛ آیدی عددی (مثل -1001234567890)، یوزرنیم (@channel) یا یک پیام فروارد شده از کانال بفرستید.")
+}
+
+async fn check_and_sync_cache_channel_metadata(
+    state: &AppState,
+    ch_bot_id: i64,
+    updated_by: i64,
+) -> Result<(String, Option<String>), String> {
+    if ch_bot_id >= 0 {
+        return Err(String::from(
+            "مقصد کش باید یک کانال یا سوپرگروه باشد، نه پیوی کاربر.",
+        ));
+    }
+    let test_probe = format!("{} تست دسترسی کانال کش…", tag(emoji::CHECK));
+    let sent = state
+        .bot
+        .send_message(ch_bot_id, InputMessage::html(&test_probe))
+        .await
+        .map_err(|e| format!("ربات دسترسی ارسال پیام در این کانال ندارد: {e}"))?;
+    tokio::time::sleep(Duration::from_millis(180)).await;
+    delete_chat_messages(&state.bot, ch_bot_id, &[sent.id()]).await;
+
+    let (title, uname, _) = get_chat_basic_info(&state.bot, ch_bot_id)
+        .await
+        .unwrap_or_else(|| (format!("کانال {ch_bot_id}"), None, 0));
+    state
+        .db
+        .set_media_cache_chat_id(ch_bot_id, Some(&title), uname.as_deref(), updated_by)
+        .await
+        .map_err(|e| format!("خطا در ذخیره دیتابیس: {e}"))?;
+    state.set_archive_chat_override_cached(Some(ch_bot_id)).await;
+    Ok((title, uname))
+}
+
+async fn verify_and_save_cache_channel(
+    state: &Arc<AppState>,
+    chat_id: i64,
+    msg_reply: ReplyTarget,
+    panel_reply: ReplyTarget,
+    user_id: i64,
+    target: CacheChannelTarget,
+) {
+    let status_id = safe_reply_rich(
+        state,
+        chat_id,
+        msg_reply,
+        format!(
+            "<h4>{} بررسی کانال کش مدیا</h4><p>در حال پیدا کردن کانال و تست دسترسی ارسال فایل…</p>",
+            tag(emoji::PACKAGE)
+        ),
+        None,
+    )
+    .await;
+
+    let peer_ref: ferogram::PeerRef = match &target {
+        CacheChannelTarget::ChatId(cid) => (*cid).into(),
+        CacheChannelTarget::Username(u) => u.as_str().into(),
+    };
+    let resolved = match state.bot.resolve(peer_ref).await {
+        Ok(p) => p,
+        Err(e) => {
+            if let Some(sid) = status_id {
+                delete_chat_messages(&state.bot, chat_id, &[sid]).await;
+            }
+            safe_reply_rich(
+                state,
+                chat_id,
+                msg_reply,
+                friendly_error(&e.to_string(), "یافتن کانال کش"),
+                None,
+            )
+            .await;
+            let (html, rows) = cache_panel_data(state, user_id).await;
+            if let Some(mid) = safe_reply_rich(state, chat_id, panel_reply, html, Some(&rows)).await
+            {
+                track_panel_message(state, chat_id, mid, user_id, panel_reply).await;
+            }
+            return;
+        }
+    };
+
+    let ch_bot_id = peer_to_bot_id(&resolved);
+    let check_res = check_and_sync_cache_channel_metadata(state, ch_bot_id, user_id).await;
+    if let Some(sid) = status_id {
+        delete_chat_messages(&state.bot, chat_id, &[sid]).await;
+    }
+
+    let note = match check_res {
+        Ok((title, uname)) => {
+            let label = match uname {
+                Some(u) => format!("{title} (@{u})"),
+                None => title,
+            };
+            format!(
+                "{} کانال کش روی <b>{}</b> (<code>{ch_bot_id}</code>) ثبت و تایید شد.",
+                tag(emoji::CHECK),
+                escape_html(&label)
+            )
+        }
+        Err(err) => {
+            format!(
+                "{} <b>ثبت کانال انجام نشد:</b> {}<br/>ابتدا ربات را در کانال ادمین با دسترسی ارسال پیام کنید و دوباره تلاش کنید.",
+                tag(emoji::CLOSE),
+                escape_html(&err)
+            )
+        }
+    };
+
+    let (html, rows) = cache_panel_data_with_note(state, user_id, Some(&note)).await;
+    if let Some(mid) = safe_reply_rich(state, chat_id, panel_reply, html, Some(&rows)).await {
+        track_panel_message(state, chat_id, mid, user_id, panel_reply).await;
+    }
+}
+
+async fn cache_panel_data(state: &AppState, user_id: i64) -> (String, Vec<Vec<Btn>>) {
+    cache_panel_data_with_note(state, user_id, None).await
+}
+
+async fn cache_panel_data_with_note(
+    state: &AppState,
+    user_id: i64,
+    note_html: Option<&str>,
+) -> (String, Vec<Vec<Btn>>) {
+    let settings = state.db.get_media_cache_settings().await.unwrap_or_default();
+    let effective = state.effective_cache_chat_id().await;
+    let stats = state.db.media_cache_stats().await.unwrap_or_default();
+
+    let (status_badge, source_label, channel_label) = match settings.archive_chat_id {
+        Some(0) => (
+            format!("غیرفعال {}", tag(emoji::CLOSE)),
+            String::from("تغییر از پنل (خاموش)"),
+            String::from("<i>ارسال مستقیم بدون آرشیو مرکزی</i>"),
+        ),
+        Some(cid) => {
+            let title = settings
+                .archive_title
+                .clone()
+                .unwrap_or_else(|| format!("کانال {cid}"));
+            let uname_part = settings
+                .archive_username
+                .as_deref()
+                .map(|u| format!(" (@{})", escape_html(u)))
+                .unwrap_or_default();
+            (
+                format!("فعال {}", tag(emoji::CHECK)),
+                String::from("پنل ربات (دیتابیس)"),
+                format!("{}<b>{}{}</b>", "", escape_html(&title), uname_part),
+            )
+        }
+        None if state.config.cinema_cache_chat_id != 0 => (
+            format!("فعال {}", tag(emoji::CHECK)),
+            String::from("فایل تنظیمات (.env)"),
+            String::from("کانال تعریف‌شده در تنظیمات سرور"),
+        ),
+        None => (
+            format!("تنظیم نشده {}", tag(emoji::WARN)),
+            String::from("بدون کانال اختصاصی"),
+            String::from("<i>ارسال مستقیم در خود چت درخواست‌کننده</i>"),
+        ),
+    };
+
+    let back_data = if is_vice(state, user_id).await {
+        "back_to_owner_panel"
+    } else {
+        "sudo_panel_home"
+    };
+    let effective_str = if effective != 0 {
+        format!("<code>{effective}</code>")
+    } else {
+        String::from("<code>0</code>")
+    };
+    let total_count = stats.cinema_count + stats.media_count;
+    let total_bytes = stats.cinema_bytes + stats.media_bytes;
+
+    let note_block = note_html
+        .map(|n| format!("<blockquote>{n}</blockquote>"))
+        .unwrap_or_default();
+
+    let pkg = tag(emoji::PACKAGE);
+    let html = format!(
+        r#"<h3>{pkg} مدیریت کانال کش مدیا و آرشیو جهانی</h3>
+<p>تمامی فایل‌های ارسالی در تلگرام (سینما، یوتیوب، ملودی، موزیک و لینک مستقیم) ابتدا یک بار در این کانال ذخیره شده و برای همه گروه‌ها و پیوی‌ها در کمتر از ۱ ثانیه کپی می‌شوند.</p>
+<table bordered striped compact>
+<tr><th>بخش</th><th>وضعیت / مقدار</th></tr>
+<tr><td><b>وضعیت آرشیو</b></td><td>{status_badge}</td></tr>
+<tr><td><b>منبع تنظیم</b></td><td>{source_label}</td></tr>
+<tr><td><b>کانال فعال</b></td><td>{channel_label}</td></tr>
+<tr><td><b>آیدی عددی</b></td><td>{effective_str}</td></tr>
+<tr><td><b>فایل‌های سینما</b></td><td><code>{}</code> ({})</td></tr>
+<tr><td><b>فایل‌های موزیک/ویدیو</b></td><td><code>{}</code> ({})</td></tr>
+<tr><td><b>مجموع کل آرشیو</b></td><td><code>{}</code> ({})</td></tr>
+</table>{note_block}"#,
+        stats.cinema_count,
+        format_bytes_compact(stats.cinema_bytes),
+        stats.media_count,
+        format_bytes_compact(stats.media_bytes),
+        total_count,
+        format_bytes_compact(total_bytes),
+    );
+
+    let mut rows = vec![vec![
+        Btn::cb_icon(emoji::EDIT, "تنظیم / تغییر کانال", "cache_set_btn"),
+        Btn::cb_icon(emoji::SHIELD, "تست دسترسی", "cache_test_btn"),
+    ]];
+    if effective != 0 {
+        rows.push(vec![
+            Btn::cb_icon(emoji::BAN, "خاموش کردن آرشیو", "cache_disable_btn"),
+            Btn::cb_icon(emoji::REPLAY, "بازگشت به env", "cache_reset_env_btn"),
+        ]);
+    } else if settings.archive_chat_id.is_some() {
+        rows.push(vec![Btn::cb_icon(
+            emoji::REPLAY,
+            "بازگشت به env",
+            "cache_reset_env_btn",
+        )]);
+    }
+    rows.push(vec![
+        Btn::cb_icon(emoji::TRASH, "پاکسازی ایندکس کش", "cache_clear_btn"),
+        Btn::cb_icon(emoji::BACK, "بازگشت", back_data),
+    ]);
+
+    (html, rows)
 }
 
 #[cfg(test)]
@@ -3132,5 +3698,51 @@ mod tests {
             Some(PanelRoleRequired::Sudo)
         );
         assert_eq!(required_panel_role("unrecognized_future_cb"), None);
+    }
+
+    #[test]
+    fn cache_panel_callbacks_and_text_commands_covered() {
+        for cb in [
+            "owner_cache",
+            "cache_set_btn",
+            "cache_test_btn",
+            "cache_clear_btn",
+            "cache_clear_confirm",
+            "cache_reset_env_btn",
+            "cache_disable_btn",
+        ] {
+            assert!(OWNER_PANEL_REGEX.is_match(cb), "missing OWNER_PANEL_REGEX match: {cb}");
+            assert_eq!(
+                required_panel_role(cb),
+                Some(PanelRoleRequired::Sudo),
+                "expected Sudo access (Sudo+Vice+Owner+God) on {cb}"
+            );
+        }
+        assert!(SET_CACHE_TXT_RE.is_match("تنظیم کانال کش -1001234567890"));
+        assert!(SET_CACHE_TXT_RE.is_match("کانال کش @spectordev_archive"));
+        assert!(SET_CACHE_TXT_RE.is_match("تنظیم کانال کش"));
+    }
+
+    #[test]
+    fn parse_cache_channel_spec_handles_ids_links_and_rejects_private_invites() {
+        assert_eq!(
+            parse_cache_channel_spec("-1001234567890"),
+            Ok(CacheChannelTarget::ChatId(-1001234567890))
+        );
+        assert_eq!(
+            parse_cache_channel_spec("https://t.me/c/1987654321/42"),
+            Ok(CacheChannelTarget::ChatId(-1001987654321))
+        );
+        assert_eq!(
+            parse_cache_channel_spec("@spector_archive"),
+            Ok(CacheChannelTarget::Username(String::from("@spector_archive")))
+        );
+        assert_eq!(
+            parse_cache_channel_spec("https://t.me/spector_archive/15"),
+            Ok(CacheChannelTarget::Username(String::from("@spector_archive")))
+        );
+        assert!(parse_cache_channel_spec("12345678").is_err());
+        assert!(parse_cache_channel_spec("https://t.me/+AbCdEfGh").is_err());
+        assert!(parse_cache_channel_spec("   ").is_err());
     }
 }

@@ -298,6 +298,16 @@ async fn stress_test_250_concurrent_rich_replies_and_edits() {
         support_group_url: String::from("https://t.me/SpectorDevGp"),
         channel_url: String::from("https://t.me/SpectorDev"),
         author_url: String::from("https://t.me/SpectorDev"),
+        cinema_relay_url: String::from("https://api.movra.my.id/MovraCinemaRelay/v1"),
+        movra_api_url: String::new(),
+        movra_license_key: String::new(),
+        vc_video_max_width: 854,
+        vc_video_max_height: 480,
+        vc_video_fps: 24,
+        max_concurrent_video_vc: 3,
+        max_concurrent_audio_vc: 200,
+        max_concurrent_media_jobs: 4,
+        cinema_cache_chat_id: 0,
     };
 
     for i in 0..250usize {
@@ -786,4 +796,519 @@ async fn stress_test_custom_emoji_rejected_by_bot_api_falls_back_cleanly() {
 
     server.abort();
     crate::emoji::set_premium_emojis_enabled(prev_prem);
+}
+
+#[tokio::test]
+async fn stress_test_video_vc_admission_500_herd_and_raii_release() {
+    use tokio::sync::Semaphore;
+
+    let max_video_slots = 3usize;
+    let video_sem = Arc::new(Semaphore::new(max_video_slots));
+    let active_video = Arc::new(AtomicUsize::new(0));
+    let max_observed = Arc::new(AtomicUsize::new(0));
+    let video_granted = Arc::new(AtomicUsize::new(0));
+    let audio_fallbacks = Arc::new(AtomicUsize::new(0));
+
+    let mut set = tokio::task::JoinSet::new();
+    for worker in 0..500usize {
+        let sem = video_sem.clone();
+        let active = active_video.clone();
+        let peak = max_observed.clone();
+        let granted = video_granted.clone();
+        let fallback = audio_fallbacks.clone();
+        set.spawn(async move {
+            let slot_opt = sem
+                .try_acquire_owned()
+                .ok()
+                .map(crate::state::VideoPermitSlot::new);
+            if let Some(slot) = slot_opt {
+                let pb = crate::state::PlaybackState {
+                    path: String::from("http://127.0.0.1/film.mp4"),
+                    title: format!("Film {worker}"),
+                    duration: 3600,
+                    size_str: String::from("480p"),
+                    started_at: Instant::now(),
+                    start_unix: 100.0,
+                    offset: 0,
+                    panel_msg_id: None,
+                    panel_collapsed: false,
+                    panel_heading: String::new(),
+                    panel_source_label: String::new(),
+                    panel_source_value: String::new(),
+                    panel_requester_html: String::new(),
+                    helper_id: 1,
+                    is_muted: false,
+                    is_paused: false,
+                    volume: 100,
+                    speed: 1.0,
+                    is_looping: false,
+                    requester_id: Some(worker as i64),
+                    run_id: worker as u64,
+                    has_video: true,
+                    download_url: None,
+                    telegram_source: None,
+                    legacy_file_id: None,
+                    platform_label: String::new(),
+                    suppress_end_until: 0.0,
+                    cinema_meta: None,
+                    video_permit: Some(slot),
+                };
+                // Cloning for replay MUST strip the permit so replay cache can never pin slots.
+                let replay_copy = pb.clone_for_replay();
+                assert!(replay_copy.video_permit.is_none());
+
+                let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(cur, Ordering::SeqCst);
+                granted.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(2 + (worker as u64 % 4))).await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                pb.release_video_permit();
+            } else {
+                fallback.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        res.unwrap();
+    }
+
+    assert!(max_observed.load(Ordering::SeqCst) <= max_video_slots);
+    assert!(video_granted.load(Ordering::Relaxed) >= max_video_slots);
+    assert_eq!(
+        video_granted.load(Ordering::Relaxed) + audio_fallbacks.load(Ordering::Relaxed),
+        500
+    );
+    assert_eq!(video_sem.available_permits(), max_video_slots);
+}
+
+#[tokio::test]
+async fn stress_test_1500_chat_lock_stop_pause_seek_state_races() {
+    use tokio::sync::{RwLock, Semaphore};
+
+    let chat_locks: Arc<Mutex<HashMap<i64, Arc<Mutex<()>>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let playing: Arc<RwLock<HashMap<i64, crate::state::PlaybackState>>> =
+        Arc::new(RwLock::new(HashMap::new()));
+    let replay: Arc<RwLock<HashMap<i64, crate::state::PlaybackState>>> =
+        Arc::new(RwLock::new(HashMap::new()));
+    let video_sem = Arc::new(Semaphore::new(4));
+
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..1500usize {
+        let chat_id = -1005000000000 - (i as i64 % 30);
+        let locks_c = chat_locks.clone();
+        let playing_c = playing.clone();
+        let replay_c = replay.clone();
+        let sem_c = video_sem.clone();
+
+        set.spawn(async move {
+            let lock = {
+                let mut m = locks_c.lock().await;
+                m.entry(chat_id)
+                    .or_insert_with(|| Arc::new(Mutex::new(())))
+                    .clone()
+            };
+            let _guard = tokio::time::timeout(Duration::from_secs(5), lock.lock())
+                .await
+                .expect("chat_lock must never deadlock");
+
+            match i % 4 {
+                0 => {
+                    let permit = sem_c
+                        .try_acquire_owned()
+                        .ok()
+                        .map(crate::state::VideoPermitSlot::new);
+                    let has_vid = permit.is_some();
+                    let pb = crate::state::PlaybackState {
+                        path: format!("/tmp/test_{i}.mp4"),
+                        title: format!("Track {i}"),
+                        duration: 300,
+                        size_str: String::from("480p"),
+                        started_at: Instant::now(),
+                        start_unix: 1.0,
+                        offset: 0,
+                        panel_msg_id: Some(i as i32),
+                        panel_collapsed: false,
+                        panel_heading: String::new(),
+                        panel_source_label: String::new(),
+                        panel_source_value: String::new(),
+                        panel_requester_html: String::new(),
+                        helper_id: 1,
+                        is_muted: false,
+                        is_paused: false,
+                        volume: 100,
+                        speed: 1.0,
+                        is_looping: false,
+                        requester_id: Some(1),
+                        run_id: i as u64,
+                        has_video: has_vid,
+                        download_url: None,
+                        telegram_source: None,
+                        legacy_file_id: None,
+                        platform_label: String::new(),
+                        suppress_end_until: 0.0,
+                        cinema_meta: None,
+                        video_permit: permit,
+                    };
+                    if let Some(prev) = playing_c.write().await.insert(chat_id, pb) {
+                        prev.release_video_permit();
+                    }
+                }
+                1 => {
+                    let snap = { playing_c.read().await.get(&chat_id).cloned() };
+                    if let Some(s) = snap {
+                        tokio::task::yield_now().await;
+                        let mut w = playing_c.write().await;
+                        if let Some(cur) = w.get_mut(&chat_id)
+                            && cur.run_id == s.run_id
+                        {
+                            cur.is_paused = !cur.is_paused;
+                        }
+                    }
+                }
+                2 => {
+                    let snap = { playing_c.read().await.get(&chat_id).cloned() };
+                    if let Some(s) = snap {
+                        tokio::task::yield_now().await;
+                        let mut w = playing_c.write().await;
+                        if let Some(cur) = w.get_mut(&chat_id)
+                            && cur.run_id == s.run_id
+                        {
+                            cur.offset += 15;
+                        }
+                    }
+                }
+                _ => {
+                    let removed = { playing_c.write().await.remove(&chat_id) };
+                    if let Some(rm) = removed {
+                        rm.release_video_permit();
+                        replay_c.write().await.insert(chat_id, rm.clone_for_replay());
+                    }
+                }
+            }
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        res.unwrap();
+    }
+
+    // Drain any remaining playing entries cleanly as on shutdown/stop.
+    let drained: Vec<_> = { playing.write().await.drain().collect() };
+    for (_, pb) in drained {
+        pb.release_video_permit();
+    }
+    assert_eq!(video_sem.available_permits(), 4);
+    for rp in replay.read().await.values() {
+        assert!(rp.video_permit.is_none());
+    }
+}
+
+#[tokio::test]
+async fn stress_test_singleflight_coalescing_150_waiters_and_abort_recovery() {
+    use crate::db::CinemaCacheEntry;
+    use crate::state::SingleflightCache;
+
+    let sf: Arc<SingleflightCache<CinemaCacheEntry>> = Arc::new(SingleflightCache::new());
+    let executions = Arc::new(AtomicUsize::new(0));
+
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..150usize {
+        let sf_c = sf.clone();
+        let ex_c = executions.clone();
+        set.spawn(async move {
+            sf_c.run("m:900:0:0:720:s", || async move {
+                ex_c.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                Ok(CinemaCacheEntry {
+                    key: String::from("m:900:0:0:720:s"),
+                    item_id: 900,
+                    source_chat_id: -100999,
+                    source_msg_id: 42,
+                    ..Default::default()
+                })
+            })
+            .await
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        let entry = res.unwrap().expect("singleflight should succeed for all 150 waiters");
+        assert_eq!(entry.source_msg_id, 42);
+    }
+    assert_eq!(executions.load(Ordering::SeqCst), 1);
+    assert_eq!(sf.active_count().await, 0);
+
+    // Abort recovery test: cancel the leader task mid-flight and confirm waiters unblock cleanly
+    let started = Arc::new(tokio::sync::Notify::new());
+    let started_tx = started.clone();
+    let sf_leader = sf.clone();
+    let leader_handle = tokio::spawn(async move {
+        sf_leader
+            .run("m:abort:0:0:480:s", || async move {
+                started_tx.notify_one();
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(CinemaCacheEntry::default())
+            })
+            .await
+    });
+    started.notified().await;
+
+    let sf_waiter = sf.clone();
+    let waiter_handle = tokio::spawn(async move {
+        sf_waiter
+            .run("m:abort:0:0:480:s", || async move {
+                panic!("waiter must coalesce onto running leader rather than executing")
+            })
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    leader_handle.abort();
+    let _ = leader_handle.await;
+
+    let waiter_res = tokio::time::timeout(Duration::from_secs(2), waiter_handle)
+        .await
+        .expect("follower must wake when leader aborts")
+        .unwrap();
+    assert!(waiter_res.is_err());
+    assert_eq!(sf.active_count().await, 0);
+
+    // Next caller on the same key must execute fresh and succeed.
+    let recovered = sf
+        .run("m:abort:0:0:480:s", || async move {
+            Ok(CinemaCacheEntry {
+                key: String::from("m:abort:0:0:480:s"),
+                source_chat_id: -1001,
+                source_msg_id: 77,
+                ..Default::default()
+            })
+        })
+        .await
+        .expect("fresh execution after abort must succeed");
+    assert_eq!(recovered.source_msg_id, 77);
+}
+
+#[tokio::test]
+async fn stress_test_stream_proxy_120_concurrent_ranges_and_bounded_download() {
+    let total_size = 1_572_864usize; // 1.5 MiB deterministic payload
+    let payload: Arc<Vec<u8>> = Arc::new((0..total_size).map(|i| ((i * 31 + 7) % 251) as u8).collect());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let data_srv = payload.clone();
+
+    let server_handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let data = data_srv.clone();
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 4096];
+                let n = sock.read(&mut req_buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&req_buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let is_head = first_line.starts_with("HEAD ");
+                let mut range_hdr: Option<(usize, usize)> = None;
+                for line in req.lines() {
+                    let low = line.to_ascii_lowercase();
+                    if let Some(val) = low.strip_prefix("range: bytes=")
+                        && let Some((a, b)) = val.trim().split_once('-')
+                    {
+                        let s: usize = a.parse().unwrap_or(0);
+                        let e: usize = b
+                            .parse::<usize>()
+                            .unwrap_or(data.len().saturating_sub(1))
+                            .min(data.len().saturating_sub(1));
+                        if s <= e && e < data.len() {
+                            range_hdr = Some((s, e));
+                        }
+                    }
+                }
+                if let Some((s, e)) = range_hdr {
+                    let slice = &data[s..=e];
+                    let hdr = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {s}-{e}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        data.len(),
+                        slice.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    if !is_head {
+                        let _ = sock.write_all(slice).await;
+                    }
+                } else {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        data.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    if !is_head {
+                        let _ = sock.write_all(&data).await;
+                    }
+                }
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap();
+    let media_url = format!("http://{addr}/movie.mp4");
+
+    let probed_len = crate::cinema::probe_remote_content_length(&http, &media_url).await;
+    assert_eq!(probed_len, Some(total_size as u64));
+
+    // Over-cap abort must reject & leave zero partial files on disk
+    let over_path = std::env::temp_dir().join(format!("cin_over_{}.mp4", std::process::id()));
+    let over_res = crate::cinema::download_url_to_file_bounded(&http, &media_url, &over_path, 250_000).await;
+    assert!(over_res.is_err());
+    assert!(!over_path.exists());
+
+    // Valid bounded download writes exact payload
+    let ok_path = std::env::temp_dir().join(format!("cin_ok_{}.mp4", std::process::id()));
+    let written = crate::cinema::download_url_to_file_bounded(&http, &media_url, &ok_path, 5_000_000)
+        .await
+        .expect("bounded download should succeed");
+    assert_eq!(written, total_size as u64);
+    let saved = tokio::fs::read(&ok_path).await.unwrap();
+    assert_eq!(&saved[..], &payload[..]);
+    let _ = tokio::fs::remove_file(&ok_path).await;
+
+    // 120 concurrent HTTP range pulls through StreamProxy
+    let proxy = crate::stream_proxy::StreamProxy::start(http.clone())
+        .await
+        .expect("start StreamProxy");
+    let local_url = proxy
+        .register_target(
+            media_url.clone(),
+            false,
+            &media_url,
+            || Box::pin(async { None }),
+            || Box::pin(async { None }),
+        )
+        .await;
+
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..120usize {
+        let client = http.clone();
+        let u = local_url.clone();
+        let expected = payload.clone();
+        set.spawn(async move {
+            let start = match i % 3 {
+                0 => 0usize,
+                1 => 524_288usize,
+                _ => 1_048_576usize,
+            };
+            let end = (start + 32_767).min(expected.len() - 1);
+            let resp = client
+                .get(&u)
+                .header("Range", format!("bytes={start}-{end}"))
+                .send()
+                .await
+                .expect("proxy request");
+            assert!(resp.status().as_u16() == 206 || resp.status().as_u16() == 200);
+            let bytes = resp.bytes().await.expect("proxy bytes");
+            assert_eq!(bytes.len(), end - start + 1);
+            assert_eq!(&bytes[..], &expected[start..=end]);
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        res.unwrap();
+    }
+    server_handle.abort();
+}
+
+#[test]
+fn stress_test_ephemeral_cache_bounding_at_scale() {
+    let mut map: HashMap<String, f64> = HashMap::with_capacity(6000);
+    for i in 0..6000usize {
+        map.insert(format!("k{i}"), i as f64);
+    }
+    crate::state::prune_by_timestamp(&mut map, 2048, |ts| *ts);
+    assert_eq!(map.len(), 1536);
+    assert!(map.contains_key("k5999"));
+    assert!(!map.contains_key("k0"));
+}
+
+#[tokio::test]
+async fn stress_test_media_cache_singleflight_and_archive_resolution() {
+    use crate::db::MediaCacheEntry;
+    use crate::state::SingleflightCache;
+
+    // 1. Archive channel precedence: explicit DB 0 disables .env, None uses .env, negative overrides .env.
+    assert_eq!(crate::state::resolve_archive_chat_id(None, -1001112223334), -1001112223334);
+    assert_eq!(crate::state::resolve_archive_chat_id(Some(0), -1001112223334), 0);
+    assert_eq!(
+        crate::state::resolve_archive_chat_id(Some(-1009998887776), -1001112223334),
+        -1009998887776
+    );
+
+    // 2. Concurrent media delivery stampede across YT audio, YT video, SoundCloud & Direct keys.
+    let sf: Arc<SingleflightCache<MediaCacheEntry>> = Arc::new(SingleflightCache::new());
+    let executions = Arc::new(AtomicUsize::new(0));
+    let keys = [
+        crate::media_delivery::normalize_media_cache_key("yt", "https://youtu.be/dQw4w9WgXcQ", false),
+        crate::media_delivery::normalize_media_cache_key("yt", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", true),
+        crate::media_delivery::normalize_media_cache_key("sc", "https://soundcloud.com/artist/track", false),
+        crate::media_delivery::normalize_media_cache_key("direct", "https://cdn.example.com/movie.mp4", true),
+    ];
+
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..160usize {
+        let sf_c = sf.clone();
+        let exec_c = executions.clone();
+        let k = keys[i % keys.len()].clone();
+        let k2 = k.clone();
+        set.spawn(async move {
+            let res = sf_c
+                .run(&k, || async move {
+                    exec_c.fetch_add(1, Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    Ok(MediaCacheEntry {
+                        key: k2,
+                        source_chat_id: -1001234567890,
+                        source_msg_id: 42,
+                        file_size: 1_048_576,
+                        ..Default::default()
+                    })
+                })
+                .await
+                .expect("singleflight media delivery");
+            assert_eq!(res.source_msg_id, 42);
+        });
+    }
+    while let Some(r) = set.join_next().await {
+        r.unwrap();
+    }
+    assert_eq!(executions.load(Ordering::Relaxed), 4);
+}
+
+#[tokio::test]
+async fn stress_test_sub_pipe_srt_parsing_and_cleaning_under_load() {
+    let mut set = tokio::task::JoinSet::new();
+    for worker in 0..8usize {
+        set.spawn_blocking(move || {
+            for i in 0..400usize {
+                let block = format!(
+                    "{}\r\n00:01:{:02},{:03} --> 00:01:{:02},950\r\n<font face=\"Vazirmatn\" size=\"28\">{{\\an8}}سلام آزمایش زیرنویس فارسی {}</font>\r\nخط دوم «تست»",
+                    i + 1,
+                    i % 50,
+                    (worker * 37 + i) % 900,
+                    (i % 50) + 1,
+                    i
+                );
+                let cue = crate::sub_pipe::parse_srt_block(&block).expect("valid persian srt");
+                assert!(cue.end_ms > cue.start_ms);
+                assert!(cue.text.contains("سلام آزمایش زیرنویس فارسی"));
+                assert!(!cue.text.contains("{\\an8}"));
+                let cleaned = crate::sub_pipe::clean_subtitle_text("<b>{\\b1}تست کوتاه</b>");
+                assert_eq!(cleaned, "تست کوتاه");
+            }
+        });
+    }
+    while let Some(r) = set.join_next().await {
+        r.unwrap();
+    }
 }

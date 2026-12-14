@@ -36,14 +36,15 @@ mod signaling;
 use std::time::Instant;
 
 pub use call::{Call, CallEvent, CallState, ParticipantAction};
-pub use calls::{CallStatus, Calls, Progress};
+pub use calls::{CallStatus, Calls, Progress, VideoProfile};
 pub use e2e::{
     incoming_conference_call, migrate_from_p2p, ConferenceCall, ConferenceCalls, ConferenceEvent,
     ConferenceInvite, ConferenceState, ConferenceTarget,
 };
 pub use error::TgCallsError;
 pub use media::{
-    auto_media, auto_media_at, auto_media_at_probed, auto_media_probed, probe_duration, Media,
+    auto_media, auto_media_at, auto_media_at_probed, auto_media_probed, probe_duration,
+    probe_source, Media, ProbeSummary,
 };
 pub use p2p::{P2PCall, P2PCallState, P2PEvent};
 pub use signaling::{parse_conference_link, send_p2p_signaling};

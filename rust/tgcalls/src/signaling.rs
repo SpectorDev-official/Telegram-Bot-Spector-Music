@@ -87,14 +87,20 @@ pub async fn create_group_call(
     Ok(call)
 }
 
-/// `resolve_call`, but starts a voice chat first if none is active yet.
-pub async fn resolve_or_create_call(
+/// `resolve_call`, but starts a voice chat first if none is active yet. Also
+/// returns `true` when a brand-new GroupCall was just created so callers can
+/// wait briefly for cross-DC propagation before joining.
+pub async fn resolve_or_create_call_with_status(
     client: &Client,
     chat_id: i64,
-) -> Result<tl::enums::InputGroupCall, TgCallsError> {
+) -> Result<(tl::enums::InputGroupCall, bool), TgCallsError> {
     match resolve_call(client, chat_id).await {
-        Err(TgCallsError::NoActiveGroupCall) => create_group_call(client, chat_id).await,
-        other => other,
+        Err(TgCallsError::NoActiveGroupCall) => {
+            let call = create_group_call(client, chat_id).await?;
+            Ok((call, true))
+        }
+        Ok(call) => Ok((call, false)),
+        Err(e) => Err(e),
     }
 }
 
@@ -167,24 +173,89 @@ pub async fn set_muted(
     call: tl::enums::InputGroupCall,
     muted: bool,
 ) -> Result<(), TgCallsError> {
-    client
-        .invoke(&tl::functions::phone::EditGroupCallParticipant {
+    edit_self_participant(client, call, Some(muted), None, None, None).await
+}
+
+const SIGNALING_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+
+async fn invoke_rpc<R: tl::RemoteCall>(
+    client: &Client,
+    req: &R,
+    op: &str,
+) -> Result<R::Return, TgCallsError> {
+    tokio::time::timeout(SIGNALING_RPC_TIMEOUT, client.invoke(req))
+        .await
+        .map_err(|_| {
+            TgCallsError::TransportParse(format!(
+                "Telegram signaling RPC '{op}' timed out after {}s",
+                SIGNALING_RPC_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(TgCallsError::from)
+}
+
+pub async fn edit_self_participant(
+    client: &Client,
+    call: tl::enums::InputGroupCall,
+    muted: Option<bool>,
+    video_stopped: Option<bool>,
+    video_paused: Option<bool>,
+    presentation_paused: Option<bool>,
+) -> Result<(), TgCallsError> {
+    invoke_rpc(
+        client,
+        &tl::functions::phone::EditGroupCallParticipant {
             call,
             participant: tl::enums::InputPeer::PeerSelf,
-            muted: Some(muted),
+            muted,
             volume: None,
             raise_hand: None,
-            video_stopped: None,
-            video_paused: None,
-            presentation_paused: None,
-        })
-        .await?;
+            video_stopped,
+            video_paused,
+            presentation_paused,
+        },
+        "phone.editGroupCallParticipant(self)",
+    )
+    .await?;
     Ok(())
+}
+
+pub async fn set_video_stopped(
+    client: &Client,
+    call: tl::enums::InputGroupCall,
+    video_stopped: bool,
+) -> Result<(), TgCallsError> {
+    edit_self_participant(
+        client,
+        call,
+        (!video_stopped).then_some(false),
+        Some(video_stopped),
+        Some(video_stopped),
+        None,
+    )
+    .await
+}
+
+pub async fn sync_media_state(
+    client: &Client,
+    call: tl::enums::InputGroupCall,
+    state: &ntgcalls::MediaState,
+) -> Result<(), TgCallsError> {
+    edit_self_participant(
+        client,
+        call,
+        Some(state.muted),
+        Some(state.video_stopped),
+        Some(state.video_paused),
+        Some(state.presentation_paused),
+    )
+    .await
 }
 
 /// Sets how loud `user_id` sounds to *you* in this call (0 = muted for you,
 /// 10000 = 100%, up to 20000 = 200%). This is a per-listener preference
 /// synced to your account, not a broadcast-wide volume control.
+/// Passing `user_id == 0` targets `PeerSelf`.
 pub async fn set_volume(
     client: &Client,
     call: tl::enums::InputGroupCall,
@@ -192,21 +263,29 @@ pub async fn set_volume(
     access_hash: i64,
     volume: i32,
 ) -> Result<(), TgCallsError> {
-    client
-        .invoke(&tl::functions::phone::EditGroupCallParticipant {
+    let participant = if user_id == 0 {
+        tl::enums::InputPeer::PeerSelf
+    } else {
+        tl::enums::InputPeer::User(tl::types::InputPeerUser {
+            user_id,
+            access_hash,
+        })
+    };
+    invoke_rpc(
+        client,
+        &tl::functions::phone::EditGroupCallParticipant {
             call,
-            participant: tl::enums::InputPeer::User(tl::types::InputPeerUser {
-                user_id,
-                access_hash,
-            }),
+            participant,
             muted: None,
             volume: Some(volume.clamp(0, 20000)),
             raise_hand: None,
             video_stopped: None,
             video_paused: None,
             presentation_paused: None,
-        })
-        .await?;
+        },
+        "phone.editGroupCallParticipant(volume)",
+    )
+    .await?;
     Ok(())
 }
 
@@ -217,15 +296,18 @@ pub async fn get_participants(
     let mut out = Vec::new();
     let mut offset = String::new();
     loop {
-        let resp = client
-            .invoke(&tl::functions::phone::GetGroupParticipants {
+        let resp = invoke_rpc(
+            client,
+            &tl::functions::phone::GetGroupParticipants {
                 call: call.clone(),
                 ids: vec![],
                 sources: vec![],
                 offset: offset.clone(),
                 limit: 100,
-            })
-            .await?;
+            },
+            "phone.getGroupParticipants",
+        )
+        .await?;
         let tl::enums::phone::GroupParticipants::GroupParticipants(page) = resp;
         let page_len = page.participants.len();
         for p in page.participants {
@@ -241,12 +323,15 @@ pub async fn get_participants(
 }
 
 pub async fn get_dh_config(client: &Client) -> Result<tl::types::messages::DhConfig, TgCallsError> {
-    match client
-        .invoke(&tl::functions::messages::GetDhConfig {
+    match invoke_rpc(
+        client,
+        &tl::functions::messages::GetDhConfig {
             version: 0,
             random_length: 256,
-        })
-        .await?
+        },
+        "messages.getDhConfig",
+    )
+    .await?
     {
         tl::enums::messages::DhConfig::DhConfig(c) => Ok(c),
         tl::enums::messages::DhConfig::NotModified(_) => Err(TgCallsError::TransportParse(
@@ -256,14 +341,17 @@ pub async fn get_dh_config(client: &Client) -> Result<tl::types::messages::DhCon
 }
 
 pub async fn get_user_access_hash(client: &Client, user_id: i64) -> Result<i64, TgCallsError> {
-    let users = client
-        .invoke(&tl::functions::users::GetUsers {
+    let users = invoke_rpc(
+        client,
+        &tl::functions::users::GetUsers {
             id: vec![tl::enums::InputUser::InputUser(tl::types::InputUser {
                 user_id,
                 access_hash: 0,
             })],
-        })
-        .await?;
+        },
+        "users.getUsers",
+    )
+    .await?;
     for u in users {
         if let tl::enums::User::User(user) = u {
             if user.id == user_id {
@@ -278,11 +366,14 @@ pub async fn get_user_access_hash(client: &Client, user_id: i64) -> Result<i64, 
 }
 
 pub async fn get_self_user_id(client: &Client) -> Result<i64, TgCallsError> {
-    let users = client
-        .invoke(&tl::functions::users::GetUsers {
+    let users = invoke_rpc(
+        client,
+        &tl::functions::users::GetUsers {
             id: vec![tl::enums::InputUser::UserSelf],
-        })
-        .await?;
+        },
+        "users.getUsers(self)",
+    )
+    .await?;
     for u in users {
         if let tl::enums::User::User(user) = u {
             return Ok(user.id);

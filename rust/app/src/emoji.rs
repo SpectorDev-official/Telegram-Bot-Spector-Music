@@ -197,9 +197,56 @@ pub const STOP: TgIcon = TgIcon::new("5771652845652677093", "⏹");
 pub const CROWN: TgIcon = TgIcon::new("5805553606635559688", "👑");
 #[allow(dead_code)]
 pub const PUZZLE: TgIcon = TgIcon::new("5837069325034331827", "🧩");
-#[allow(dead_code)]
 pub const TAG: TgIcon = TgIcon::new("5935831909027290613", "🔖");
 pub const BOLT: TgIcon = TgIcon::new("5936088245560419529", "⚡️");
+pub const PACKAGE: TgIcon = TgIcon::new("5778672437122045013", "📦");
+pub const MASK: TgIcon = TgIcon::new("6032625495328165724", "🎭");
+pub const CAMERA: TgIcon = TgIcon::new("5886579539064132088", "🎥");
+#[allow(dead_code)]
+pub const MIC_STAGE: TgIcon = TgIcon::new("6030722571412967168", "🎤");
+pub const OUTBOX: TgIcon = TgIcon::new("6039573425268201570", "📤");
+pub const CLOUD: TgIcon = TgIcon::new("6028115612163641653", "☁");
+#[allow(dead_code)]
+pub const ALARM: TgIcon = TgIcon::new("6037268453759389862", "⏲️");
+#[allow(dead_code)]
+pub const BELL: TgIcon = TgIcon::new("6039486778597970865", "🔔");
+pub const TARGET: TgIcon = TgIcon::new("6032949275732742941", "🎯");
+#[allow(dead_code)]
+pub const REFRESH: TgIcon = TgIcon::new("5767310088255576068", "🔃");
+#[allow(dead_code)]
+pub const DIGIT_1: TgIcon = TgIcon::new("5794164805065514131", "1️⃣");
+#[allow(dead_code)]
+pub const DIGIT_2: TgIcon = TgIcon::new("5794085322400733645", "2️⃣");
+#[allow(dead_code)]
+pub const DIGIT_3: TgIcon = TgIcon::new("5794280000383358988", "3️⃣");
+#[allow(dead_code)]
+pub const DIGIT_4: TgIcon = TgIcon::new("5794241397217304511", "4️⃣");
+#[allow(dead_code)]
+pub const DIGIT_5: TgIcon = TgIcon::new("5793985348446984682", "5️⃣");
+#[allow(dead_code)]
+pub const DIGIT_6: TgIcon = TgIcon::new("5794324702402976226", "6️⃣");
+#[allow(dead_code)]
+pub const DIGIT_7: TgIcon = TgIcon::new("5793942849745591465", "7️⃣");
+#[allow(dead_code)]
+pub const DIGIT_8: TgIcon = TgIcon::new("5793926687783655907", "8️⃣");
+#[allow(dead_code)]
+pub const DIGIT_9: TgIcon = TgIcon::new("5793979472931723221", "9️⃣");
+
+#[allow(dead_code)]
+pub const fn digit_icon(n: u8) -> TgIcon {
+    match n {
+        1 => DIGIT_1,
+        2 => DIGIT_2,
+        3 => DIGIT_3,
+        4 => DIGIT_4,
+        5 => DIGIT_5,
+        6 => DIGIT_6,
+        7 => DIGIT_7,
+        8 => DIGIT_8,
+        9 => DIGIT_9,
+        _ => NUM,
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -52,6 +52,20 @@ pub fn format_duration(seconds: i64) -> String {
     out
 }
 
+pub fn format_bytes_compact(bytes: i64) -> String {
+    if bytes <= 0 {
+        return String::from("0 MB");
+    }
+    let b = bytes as f64;
+    if b >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.2} GB", b / (1024.0 * 1024.0 * 1024.0))
+    } else if b >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", b / (1024.0 * 1024.0))
+    } else {
+        format!("{:.0} KB", (b / 1024.0).max(1.0))
+    }
+}
+
 pub fn format_hhmmss(seconds: i64) -> String {
     let total_mins = seconds.div_euclid(60);
     let secs = seconds.rem_euclid(60);
@@ -217,12 +231,14 @@ pub fn friendly_error(err: &str, context: &str) -> String {
         )
     } else if low.contains("no audio source found")
         || low.contains("no video source found")
+        || low.contains("unplayable media source")
+        || low.contains("no playable audio")
         || low.contains("ffmpegerror")
     {
         (
             emoji::MUSIC,
             "فایل قابل پخش نیست",
-            "فایل انتخاب شده جریان صوتی/تصویری سالم ندارد یا خراب است.",
+            "فایل انتخاب شده در دسترس نیست یا جریان صوتی/تصویری سالم ندارد.",
             None,
         )
     } else if low.contains("invite_hash_expired") || low.contains("invite_hash_invalid") {
@@ -287,15 +303,38 @@ pub fn friendly_error(err: &str, context: &str) -> String {
             "فرمت لینک واردشده معتبر یا قابل استخراج نیست.",
             None,
         )
+    } else if low.contains("interdc_") || low.contains("rpc 500") || low.contains("rpc_call_fail") {
+        (
+            emoji::GLOBE,
+            "اختلال موقت ارتباط دیتاسنتر تلگرام",
+            "سرور تلگرام هنگام اتصال اکانت هلپر به سرور ویس‌چت گروه خطای داخلی (RPC 500 / INTERDC) برگرداند.",
+            Some("چند ثانیه بعد دوباره تلاش کنید؛ در صورت تکرار زیاد از پنل مالک یک هلپر هم‌دیتاسنتر (مثل DC4) اضافه کنید."),
+        )
+    } else if low.contains("shellerror") || low.contains("default_launcher") {
+        (
+            emoji::GEAR,
+            "خطا در راه‌اندازی موتور پخش",
+            "اجرای فرآیند پردازش رسانه روی سرور با خطا روبرو شد.",
+            Some("مجدد تلاش کنید یا در صورت تکرار وضعیت باینری و <code>ffmpeg</code> سرور را بررسی نمایید."),
+        )
+    } else if low.contains("connection ended: timeout")
+        || low.contains("connection handshake timed out")
+    {
+        (
+            emoji::TIMER,
+            "اتصال به سرور ویس چت زمان‌بر شد",
+            "برقراری ارتباط صوتی/تصویری با ویس چت در مهلت مجاز کامل نشد (اختلال موقت شبکه یا تلگرام).",
+            Some("دوباره تلاش کنید یا اگر چند بار تکرار شد یک بار دستور <code>بستن کال</code> را بفرستید."),
+        )
     } else if low.contains("cannot be initialized more than once")
         || low.contains("worker thread is gone")
-        || low.contains("connection handshake timed out")
         || low.contains("connection ended:")
+        || low.contains("play_with_retry exhausted")
     {
         (
             emoji::WARN,
-            "نشست ویس چت ناپایدار شد",
-            "ارتباط نشست قبلی ویس چت کامل بسته نشده بود و اکنون ریست شد.",
+            "نشست ویس چت ریست شد",
+            "ارتباط قبلی ویس چت بسته شده بود و نشست با موفقیت پاک‌سازی شد.",
             Some("دوباره تلاش کنید یا یک بار دستور <code>بستن کال</code> را بفرستید."),
         )
     } else if low.contains("timeout")
@@ -406,7 +445,25 @@ mod tests {
                 "ntgcalls error: ConnectionError: Connection cannot be initialized more than once.",
                 "پخش رسانه"
             )
-            .contains("نشست قبلی")
+            .contains("ارتباط قبلی ویس چت بسته شده بود")
+        );
+        assert!(
+            friendly_error(
+                "ntgcalls error: Connection: connection ended: Timeout",
+                "استریم سینما"
+            )
+            .contains("زمان‌بر شد")
+        );
+        assert!(
+            friendly_error(
+                "ntgcalls error: ShellError: default_launcher: No such file or directory",
+                "استریم سینما"
+            )
+            .contains("موتور پخش")
+        );
+        assert!(
+            friendly_error("ferogram error: RPC 500: INTERDC_4_CALL_ERROR", "ورود به ویس چت")
+                .contains("INTERDC")
         );
         assert!(
             friendly_error("yt-dlp search failed: Connection reset", "جستجو")

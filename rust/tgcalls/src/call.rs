@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferogram::tl;
 use ntgcalls::{
@@ -25,8 +25,58 @@ pub enum CallState {
 /// `on_connection_change` callback once the state leaves `Connecting`.
 type ConnectSlot = Arc<Mutex<Option<oneshot::Sender<Result<(), ntgcalls::Error>>>>>;
 
-const JOIN_MAX_RETRIES: u32 = 1;
-const JOIN_RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
+const JOIN_MAX_RETRIES: u32 = 2;
+const JOIN_MAX_RPC_RETRIES: u32 = 3;
+const JOIN_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
+const NEW_CALL_SETTLE_DELAY: Duration = Duration::from_millis(750);
+const REJOIN_LEFT_MATCH_WINDOW: Duration = Duration::from_secs(20);
+const REJOIN_STALE_LEFT_GRACE: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelfLeftDecision {
+    IgnoreStaleSsrc,
+    ConfirmWithServer,
+    ProcessLeft,
+}
+
+fn extract_local_ssrc(params_json: &str) -> Option<i32> {
+    let val: serde_json::Value = serde_json::from_str(params_json).ok()?;
+    let raw = val.get("ssrc")?;
+    raw.as_i64()
+        .map(|n| n as i32)
+        .or_else(|| raw.as_u64().map(|n| n as u32 as i32))
+}
+
+fn decide_self_left(
+    local_ssrc: Option<i32>,
+    event_source: i32,
+    rejoin_grace_until: Option<Instant>,
+    now: Instant,
+) -> SelfLeftDecision {
+    if let Some(active) = local_ssrc {
+        if event_source != 0 && event_source != active {
+            return SelfLeftDecision::IgnoreStaleSsrc;
+        }
+    }
+    if rejoin_grace_until.is_some_and(|deadline| now < deadline) {
+        return SelfLeftDecision::ConfirmWithServer;
+    }
+    SelfLeftDecision::ProcessLeft
+}
+
+fn has_active_self_participant(
+    participants: &[tl::types::GroupCallParticipant],
+    local_ssrc: Option<i32>,
+) -> bool {
+    participants.iter().any(|p| {
+        p.is_self
+            && !p.left
+            && match local_ssrc {
+                Some(active) if p.source != 0 => p.source == active,
+                _ => true,
+            }
+    })
+}
 
 fn summarize_transport(transport_json: &str) -> String {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(transport_json) else {
@@ -116,24 +166,47 @@ pub struct Call {
     connect_slot: ConnectSlot,
     state: CallState,
     active_call: Option<ferogram::tl::enums::InputGroupCall>,
+    local_ssrc: Option<i32>,
+    last_left_call: Option<(i64, Instant)>,
+    rejoin_grace_until: Option<Instant>,
     presentation_active: bool,
+    video_stopped: bool,
     video_subs: Arc<Mutex<HashMap<i64, VideoSubs>>>,
     event_handler: Option<EventHandler>,
 }
 
 /// Whether a join() failure looks transient and worth retrying: flood
-/// waits, timeouts, and Telegram's internal (-500) errors. Anything else
-/// (bad chat, no active call, auth issues) fails fast instead.
+/// waits, inter-DC / RPC 500 call routing errors, timeouts, and Telegram's
+/// internal (-500) errors. Anything else (bad chat, no active call, auth
+/// issues) fails fast instead.
+fn is_transient_message(upper: &str) -> bool {
+    upper.contains("FLOOD_WAIT")
+        || upper.contains("TIMEOUT")
+        || upper.contains("RPC 500")
+        || upper.contains("-500")
+        || upper.contains("INTERDC_")
+        || upper.contains("INTERNAL")
+        || upper.contains("GROUPCALL_ADD_PARTICIPANTS_FAILED")
+        || upper.contains("CONNECTION")
+}
+
 fn is_transient(err: &TgCallsError) -> bool {
     if !matches!(err, TgCallsError::Ferogram(_) | TgCallsError::NtgCalls(_)) {
         return false;
     }
-    let msg = err.to_string().to_uppercase();
-    msg.contains("FLOOD_WAIT")
-        || msg.contains("TIMEOUT")
-        || msg.contains("-500")
-        || msg.contains("INTERNAL")
-        || msg.contains("CONNECTION")
+    is_transient_message(&err.to_string().to_uppercase())
+}
+
+fn max_retries_for_message(upper: &str) -> u32 {
+    if upper.contains("INTERDC_") || upper.contains("RPC 500") || upper.contains("INTERNAL") {
+        JOIN_MAX_RPC_RETRIES
+    } else {
+        JOIN_MAX_RETRIES
+    }
+}
+
+fn max_retries_for(err: &TgCallsError) -> u32 {
+    max_retries_for_message(&err.to_string().to_uppercase())
 }
 
 pub(crate) fn peer_user_id(peer: &tl::enums::Peer) -> Option<i64> {
@@ -226,7 +299,11 @@ impl Call {
             connect_slot,
             state: CallState::Idle,
             active_call: None,
+            local_ssrc: None,
+            last_left_call: None,
+            rejoin_grace_until: None,
             presentation_active: false,
+            video_stopped: false,
             video_subs: Arc::new(Mutex::new(HashMap::new())),
             event_handler: None,
         }
@@ -290,7 +367,7 @@ impl Call {
         loop {
             match self.try_join(media.clone(), auto_start).await {
                 Ok(()) => return Ok(()),
-                Err(e) if attempt < JOIN_MAX_RETRIES && is_transient(&e) => {
+                Err(e) if is_transient(&e) && attempt < max_retries_for(&e) => {
                     attempt += 1;
                     let delay = JOIN_RETRY_BASE_DELAY * 2u32.pow(attempt - 1);
                     warn!(
@@ -299,10 +376,14 @@ impl Call {
                     );
                     self.state = CallState::Idle;
                     self.active_call = None;
+                    self.local_ssrc = None;
+                    self.rejoin_grace_until = None;
                     tokio::time::sleep(delay).await;
                 }
                 Err(e) => {
                     self.state = CallState::Idle;
+                    self.local_ssrc = None;
+                    self.rejoin_grace_until = None;
                     return Err(e);
                 }
             }
@@ -316,11 +397,14 @@ impl Call {
     ) -> Result<(), TgCallsError> {
         self.state = CallState::Joining;
 
-        let call = if auto_start {
-            signaling::resolve_or_create_call(&self.client, self.chat_id).await?
+        let (call, created_new) = if auto_start {
+            signaling::resolve_or_create_call_with_status(&self.client, self.chat_id).await?
         } else {
-            signaling::resolve_call(&self.client, self.chat_id).await?
+            (signaling::resolve_call(&self.client, self.chat_id).await?, false)
         };
+        if created_new {
+            tokio::time::sleep(NEW_CALL_SETTLE_DELAY).await;
+        }
         let ntg_id = ntg_chat_id(self.chat_id);
 
         // Clear any leftover native connection state if an external event reset
@@ -328,9 +412,11 @@ impl Call {
         let _ = self.ntg.stop(ntg_id).await;
 
         let params_json = self.ntg.create_call(ntg_id).await?;
+        let attempt_ssrc = extract_local_ssrc(&params_json);
         debug!(
-            "tgcalls: create params ({} bytes): {}",
+            "tgcalls: create params ({} bytes, ssrc={:?}): {}",
             params_json.len(),
+            attempt_ssrc,
             params_json
         );
 
@@ -383,9 +469,27 @@ impl Call {
 
         match join_res {
             Ok(call) => {
+                #[allow(unreachable_patterns)]
+                let call_id = match &call {
+                    tl::enums::InputGroupCall::InputGroupCall(c) => Some(c.id),
+                    _ => None,
+                };
+                let within_rejoin = matches!(
+                    (call_id, self.last_left_call),
+                    (Some(cur_id), Some((prev_id, left_at)))
+                        if cur_id == prev_id && left_at.elapsed() <= REJOIN_LEFT_MATCH_WINDOW
+                );
+                self.rejoin_grace_until = within_rejoin
+                    .then(|| Instant::now() + REJOIN_STALE_LEFT_GRACE);
+                self.last_left_call = None;
+                self.local_ssrc = attempt_ssrc;
                 self.active_call = Some(call);
                 self.state = CallState::Joined;
-                info!("tgcalls: joined chat {}", self.chat_id);
+                self.video_stopped = media.camera.is_none();
+                info!(
+                    "tgcalls: joined chat {} (ssrc={:?}, rejoin_guard={})",
+                    self.chat_id, self.local_ssrc, within_rejoin
+                );
                 debug!("tgcalls: stream sources configured");
                 Ok(())
             }
@@ -403,11 +507,15 @@ impl Call {
                     debug!("tgcalls: cleanup ntg stop error (ignored): {}", stop_err);
                 }
                 if let Some(c) = joined_call {
-                    if let Err(leave_err) = signaling::leave_call(&self.client, c, 0).await {
+                    if let Err(leave_err) =
+                        signaling::leave_call(&self.client, c, attempt_ssrc.unwrap_or(0)).await
+                    {
                         debug!("tgcalls: cleanup leave_call error (ignored): {}", leave_err);
                     }
                 }
                 self.active_call = None;
+                self.local_ssrc = None;
+                self.rejoin_grace_until = None;
                 self.state = CallState::Idle;
                 Err(err)
             }
@@ -415,11 +523,18 @@ impl Call {
     }
 
     pub async fn leave(&mut self) -> Result<(), TgCallsError> {
+        let call_id = self.group_call_id();
+        let source_ssrc = self.local_ssrc.take().unwrap_or(0);
+        self.rejoin_grace_until = None;
+        if let Some(id) = call_id {
+            self.last_left_call = Some((id, Instant::now()));
+        }
+
         if self.state != CallState::Joined {
             *self.connect_slot.lock().unwrap() = None;
             let _ = self.ntg.stop(ntg_chat_id(self.chat_id)).await;
             if let Some(c) = self.active_call.take() {
-                let _ = signaling::leave_call(&self.client, c, 0).await;
+                let _ = signaling::leave_call(&self.client, c, source_ssrc).await;
             }
             self.video_subs.lock().unwrap().clear();
             self.state = CallState::Idle;
@@ -438,7 +553,7 @@ impl Call {
         }
 
         let leave_result = match self.active_call.take() {
-            Some(call) => signaling::leave_call(&self.client, call, 0).await,
+            Some(call) => signaling::leave_call(&self.client, call, source_ssrc).await,
             None => Ok(()),
         };
 
@@ -597,6 +712,33 @@ impl Call {
             .await?)
     }
 
+    pub fn is_video_stopped(&self) -> bool {
+        self.video_stopped
+    }
+
+    /// Registers a callback invoked by `ntgcalls` whenever the call's outgoing
+    /// `MediaState` changes (e.g. switching between audio-only and video, pause, mute).
+    pub fn on_upgrade(&mut self, handler: impl Fn(ntgcalls::MediaState) + Send + Sync + 'static) {
+        let target_ntg_id = ntg_chat_id(self.chat_id);
+        self.ntg.on_upgrade(move |ntg_id, state| {
+            if ntg_id == target_ntg_id {
+                handler(state);
+            }
+        });
+    }
+
+    pub async fn sync_media_state(
+        &mut self,
+        state: &ntgcalls::MediaState,
+    ) -> Result<(), TgCallsError> {
+        self.require_joined()?;
+        if let Some(call) = self.active_call.clone() {
+            signaling::sync_media_state(&self.client, call, state).await?;
+            self.video_stopped = state.video_stopped;
+        }
+        Ok(())
+    }
+
     pub async fn set_stream_sources(
         &mut self,
         stream_mode: StreamMode,
@@ -606,6 +748,31 @@ impl Call {
         self.ntg
             .set_stream_sources(ntg_chat_id(self.chat_id), stream_mode, media)
             .await?;
+        if stream_mode == StreamMode::Capture {
+            if let Some(call) = self.active_call.clone() {
+                let want_stopped = media.camera.is_none() && media.screen.is_none();
+                if want_stopped != self.video_stopped {
+                    match signaling::set_video_stopped(&self.client, call, want_stopped).await {
+                        Ok(()) => {
+                            self.video_stopped = want_stopped;
+                            tracing::info!(
+                                "tgcalls: updated Telegram video_stopped={} for chat {}",
+                                want_stopped,
+                                self.chat_id
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "tgcalls: set_video_stopped({}) failed for chat {}: {}",
+                                want_stopped,
+                                self.chat_id,
+                                e
+                            );
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -636,12 +803,46 @@ impl Call {
     pub async fn pause(&mut self) -> Result<(), TgCallsError> {
         self.require_joined()?;
         self.ntg.pause(ntg_chat_id(self.chat_id)).await?;
+        if let Some(call) = self.active_call.clone() {
+            if !self.video_stopped {
+                if let Err(e) =
+                    signaling::edit_self_participant(&self.client, call, None, None, Some(true), None)
+                        .await
+                {
+                    tracing::warn!(
+                        "tgcalls: sync video_paused=true failed for chat {}: {}",
+                        self.chat_id,
+                        e
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
     pub async fn resume(&mut self) -> Result<(), TgCallsError> {
         self.require_joined()?;
         self.ntg.resume(ntg_chat_id(self.chat_id)).await?;
+        if let Some(call) = self.active_call.clone() {
+            if !self.video_stopped {
+                if let Err(e) = signaling::edit_self_participant(
+                    &self.client,
+                    call,
+                    None,
+                    None,
+                    Some(false),
+                    None,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        "tgcalls: sync video_paused=false failed for chat {}: {}",
+                        self.chat_id,
+                        e
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
@@ -686,6 +887,13 @@ impl Call {
             .as_ref()
             .ok_or(TgCallsError::NotJoined)?
             .clone();
+        if user_id == 0 {
+            return signaling::set_volume(&self.client, call, 0, 0, volume).await;
+        }
+        let self_id = signaling::get_self_user_id(&self.client).await.ok();
+        if self_id == Some(user_id) {
+            return signaling::set_volume(&self.client, call, 0, 0, volume).await;
+        }
         let access_hash = signaling::get_user_access_hash(&self.client, user_id).await?;
         signaling::set_volume(&self.client, call, user_id, access_hash, volume).await
     }
@@ -717,6 +925,9 @@ impl Call {
         self.emit(CallEvent::Ended);
         self.state = CallState::Idle;
         self.active_call = None;
+        self.local_ssrc = None;
+        self.last_left_call = None;
+        self.rejoin_grace_until = None;
     }
 
     pub fn handle_call_ended(&mut self, discarded_id: i64) {
@@ -728,6 +939,9 @@ impl Call {
         self.emit(CallEvent::Ended);
         self.state = CallState::Idle;
         self.active_call = None;
+        self.local_ssrc = None;
+        self.last_left_call = None;
+        self.rejoin_grace_until = None;
     }
 
     /// Auto subscribes/unsubscribes incoming video as participants' camera
@@ -747,24 +961,89 @@ impl Call {
                 continue;
             };
 
-            self.emit(CallEvent::ParticipantUpdate {
-                user_id,
-                action: participant_action(p),
-                is_self: p.is_self,
-            });
-
             if p.is_self {
+                if !p.left && p.source != 0 && self.local_ssrc.is_none() {
+                    self.local_ssrc = Some(p.source);
+                }
                 if p.left {
+                    let decision = decide_self_left(
+                        self.local_ssrc,
+                        p.source,
+                        self.rejoin_grace_until,
+                        Instant::now(),
+                    );
+                    match decision {
+                        SelfLeftDecision::IgnoreStaleSsrc => {
+                            info!(
+                                "tgcalls: ignoring stale self left update for old ssrc={} (active ssrc={:?}) in chat {}",
+                                p.source, self.local_ssrc, self.chat_id
+                            );
+                            continue;
+                        }
+                        SelfLeftDecision::ConfirmWithServer => {
+                            if let Some(call) = self.active_call.clone() {
+                                match tokio::time::timeout(
+                                    Duration::from_secs(4),
+                                    signaling::get_participants(&self.client, call),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(list))
+                                        if has_active_self_participant(&list, self.local_ssrc) =>
+                                    {
+                                        info!(
+                                            "tgcalls: ignoring transient self left update during rejoin grace (ssrc={}, active={:?}) in chat {}",
+                                            p.source, self.local_ssrc, self.chat_id
+                                        );
+                                        continue;
+                                    }
+                                    Ok(Ok(_)) => {}
+                                    Ok(Err(e)) => {
+                                        warn!(
+                                            "tgcalls: rejoin self-check failed in chat {} ({}), treating left=true as real",
+                                            self.chat_id, e
+                                        );
+                                    }
+                                    Err(_) => {
+                                        warn!(
+                                            "tgcalls: rejoin self-check timed out in chat {}, treating left=true as real",
+                                            self.chat_id
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        SelfLeftDecision::ProcessLeft => {}
+                    }
+
+                    self.emit(CallEvent::ParticipantUpdate {
+                        user_id,
+                        action: participant_action(p),
+                        is_self: true,
+                    });
                     *self.connect_slot.lock().unwrap() = None;
                     let _ = self.ntg.stop(ntg_chat_id(self.chat_id)).await;
                     self.video_subs.lock().unwrap().clear();
                     self.emit(CallEvent::Left);
                     self.state = CallState::Idle;
                     self.active_call = None;
+                    self.local_ssrc = None;
+                    self.rejoin_grace_until = None;
                     return Ok(());
                 }
+                self.emit(CallEvent::ParticipantUpdate {
+                    user_id,
+                    action: participant_action(p),
+                    is_self: true,
+                });
                 continue;
             }
+
+            self.emit(CallEvent::ParticipantUpdate {
+                user_id,
+                action: participant_action(p),
+                is_self: false,
+            });
 
             let camera = if p.left {
                 None
@@ -891,5 +1170,116 @@ impl Drop for Call {
                 });
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_classifier_catches_interdc_rpc500_and_timeouts() {
+        let interdc = "ferogram error: RPC 500: INTERDC_4_CALL_ERROR".to_uppercase();
+        assert!(is_transient_message(&interdc));
+        assert_eq!(max_retries_for_message(&interdc), JOIN_MAX_RPC_RETRIES);
+
+        let timeout = "ntgcalls error: Connection: connection ended: Timeout".to_uppercase();
+        assert!(is_transient_message(&timeout));
+        assert_eq!(max_retries_for_message(&timeout), JOIN_MAX_RETRIES);
+
+        let perm = "CHAT_ADMIN_REQUIRED".to_uppercase();
+        assert!(!is_transient_message(&perm));
+        assert!(!is_transient(&TgCallsError::NoActiveGroupCall));
+    }
+
+    #[tokio::test]
+    async fn extract_local_ssrc_from_real_ntg_params() {
+        let ntg = NTgCalls::new();
+        let params = ntg.create_call(123456).await.expect("create_call");
+        assert!(extract_local_ssrc(&params).is_some());
+        let _ = ntg.stop(123456).await;
+
+        assert_eq!(extract_local_ssrc(r#"{"ssrc": 636188114}"#), Some(636188114));
+        assert_eq!(
+            extract_local_ssrc(r#"{"ssrc": 3000000000}"#),
+            Some(3_000_000_000u32 as i32)
+        );
+        assert_eq!(extract_local_ssrc("not-json"), None);
+    }
+
+    #[test]
+    fn stale_self_left_is_ignored_when_ssrc_differs_or_rejoin_grace_active() {
+        let now = Instant::now();
+        let grace = Some(now + REJOIN_STALE_LEFT_GRACE);
+        let expired = Some(now - Duration::from_secs(1));
+
+        // Exact scenario from live incident: prior audio-only SSRC reports left=true after rejoin
+        assert_eq!(
+            decide_self_left(Some(636188114), 1872520759, grace, now),
+            SelfLeftDecision::IgnoreStaleSsrc
+        );
+        // Outside grace too, a mismatched non-zero SSRC never belongs to the active session
+        assert_eq!(
+            decide_self_left(Some(636188114), 1872520759, None, now),
+            SelfLeftDecision::IgnoreStaleSsrc
+        );
+
+        // Matching SSRC during grace asks server; outside grace processes left
+        assert_eq!(
+            decide_self_left(Some(636188114), 636188114, grace, now),
+            SelfLeftDecision::ConfirmWithServer
+        );
+        assert_eq!(
+            decide_self_left(Some(636188114), 636188114, expired, now),
+            SelfLeftDecision::ProcessLeft
+        );
+
+        // Source=0 or unknown SSRC inside grace asks server; outside grace processes left
+        assert_eq!(
+            decide_self_left(None, 0, grace, now),
+            SelfLeftDecision::ConfirmWithServer
+        );
+        assert_eq!(
+            decide_self_left(Some(636188114), 0, expired, now),
+            SelfLeftDecision::ProcessLeft
+        );
+
+        let dummy_peer = |id| {
+            tl::enums::Peer::User(tl::types::PeerUser { user_id: id })
+        };
+        let make_part = |id, is_self, left, source| tl::types::GroupCallParticipant {
+            muted: false,
+            left,
+            can_self_unmute: true,
+            just_joined: false,
+            versioned: false,
+            min: false,
+            muted_by_you: false,
+            volume_by_admin: false,
+            is_self,
+            video_joined: true,
+            peer: dummy_peer(id),
+            date: 0,
+            active_date: None,
+            source,
+            volume: None,
+            about: None,
+            raise_hand_rating: None,
+            video: None,
+            presentation: None,
+            paid_stars_total: None,
+        };
+        assert!(has_active_self_participant(
+            &[make_part(1, true, false, 636188114)],
+            Some(636188114)
+        ));
+        assert!(!has_active_self_participant(
+            &[make_part(1, true, true, 636188114)],
+            Some(636188114)
+        ));
+        assert!(!has_active_self_participant(
+            &[make_part(1, true, false, 1872520759)],
+            Some(636188114)
+        ));
     }
 }

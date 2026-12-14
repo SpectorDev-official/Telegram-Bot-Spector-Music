@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use ferogram::filters::Dispatcher;
@@ -61,34 +62,59 @@ pub fn spawn_helper_runtime_loops(
                         Some(d.run_id)
                     };
                     if let Some(run_id) = run_id_opt {
+                        tracing::info!(
+                            "tgcalls StreamEnded chat={chat_id} helper={helper_id} run_id={run_id}"
+                        );
                         let _ = advance_or_finish_track(&st, chat_id, Some(run_id)).await;
                     }
                 }
                 CallEvent::Left | CallEvent::Ended => {
-                    let lock = st.chat_lock(chat_id).await;
-                    let _guard = lock.lock().await;
-                    let belongs = {
-                        let map = st.current_playing.read().await;
-                        map.get(&chat_id)
-                            .is_none_or(|d| d.helper_id == 0 || d.helper_id == helper_id)
+                    let event_name = match &event {
+                        CallEvent::Left => "Left",
+                        _ => "Ended",
                     };
-                    if !belongs {
-                        return;
-                    }
-                    st.call_tokens.write().await.remove(&chat_id);
-                    if let Some(slot) = st.get_helper_runtime(helper_id).await {
-                        let _ = slot.calls.leave(chat_id).await;
-                    } else {
-                        let _ = st.calls.leave(chat_id).await;
-                    }
-                    if let Some(d) = st.current_playing.write().await.remove(&chat_id) {
+                    tracing::info!(
+                        "tgcalls CallEvent::{event_name} chat={chat_id} helper={helper_id}"
+                    );
+                    let removed = {
+                        let lock = st.chat_lock(chat_id).await;
+                        let _guard = lock.lock().await;
+                        let belongs = {
+                            let map = st.current_playing.read().await;
+                            map.get(&chat_id)
+                                .is_none_or(|d| d.helper_id == 0 || d.helper_id == helper_id)
+                        };
+                        if !belongs {
+                            return;
+                        }
+                        st.call_tokens.write().await.remove(&chat_id);
+                        let calls = if let Some(slot) = st.get_helper_runtime(helper_id).await {
+                            slot.calls
+                        } else {
+                            st.calls.clone()
+                        };
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(15),
+                            calls.leave(chat_id),
+                        )
+                        .await;
+                        let removed = { st.current_playing.write().await.remove(&chat_id) };
+                        if removed.is_some() {
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                st.db.clear_group_queue(chat_id),
+                            )
+                            .await;
+                        }
+                        removed
+                    };
+                    if let Some(d) = removed {
                         if let Some(mid) = d.panel_msg_id {
                             delete_chat_messages(&st.bot, chat_id, &[mid]).await;
                         }
                         if !d.path.is_empty() && Path::new(&d.path).exists() {
                             let _ = tokio::fs::remove_file(&d.path).await;
                         }
-                        let _ = st.db.clear_group_queue(chat_id).await;
                     }
                 }
                 CallEvent::ParticipantUpdate { .. } => {}
@@ -224,7 +250,7 @@ pub async fn init_saved_helpers(state: &Arc<AppState>, startup_shutdown: Option<
         }
         match connect_helper_from_doc(state, &h).await {
             Ok((cli, sd)) => {
-                let calls = Arc::new(Calls::new(cli.clone()));
+                let calls = Arc::new(state.config.build_calls(cli.clone()));
                 if let Err(e) = attach_helper_client(
                     state,
                     cli,
@@ -407,11 +433,7 @@ pub async fn render_helpers_dashboard(
                 escape_html(&h.first_name),
                 escape_html(&uname_txt),
             ));
-            let label = if is_primary {
-                format!("★ {}", h.first_name)
-            } else {
-                helper_display_label(h)
-            };
+            let label = helper_display_label(h);
             rows.push(vec![Btn::cb_icon(
                 if is_primary { emoji::STAR } else { emoji::BOT },
                 label,
@@ -689,7 +711,7 @@ pub async fn handle_callback(state: &Arc<AppState>, query: &CallbackQuery) -> bo
                 } else if h.is_enabled
                     && let Ok((cli, sd)) = connect_helper_from_doc(state, &h).await
                 {
-                    let calls = Arc::new(Calls::new(cli.clone()));
+                    let calls = Arc::new(state.config.build_calls(cli.clone()));
                     let _ = attach_helper_client(
                         state,
                         cli,
@@ -803,7 +825,7 @@ pub async fn handle_callback(state: &Arc<AppState>, query: &CallbackQuery) -> bo
                 && let Ok(Some(doc)) = state.db.get_helper(hid).await
                 && let Ok((cli, sd)) = connect_helper_from_doc(state, &doc).await
             {
-                let calls = Arc::new(Calls::new(cli.clone()));
+                let calls = Arc::new(state.config.build_calls(cli.clone()));
                 let _ = attach_helper_client(
                     state,
                     cli,
@@ -838,7 +860,7 @@ pub async fn handle_callback(state: &Arc<AppState>, query: &CallbackQuery) -> bo
                 let _ = state.db.set_helper_enabled(hid, true).await;
                 match connect_helper_from_doc(state, &doc).await {
                     Ok((cli, sd)) => {
-                        let calls = Arc::new(Calls::new(cli.clone()));
+                        let calls = Arc::new(state.config.build_calls(cli.clone()));
                         if let Err(e) = attach_helper_client(
                             state,
                             cli,
@@ -1225,7 +1247,7 @@ async fn finish_login_client(
     }
 
     let make_primary = state.helpers.read().await.is_empty();
-    let calls = Arc::new(Calls::new(cli.clone()));
+    let calls = Arc::new(state.config.build_calls(cli.clone()));
     let phone_masked = raw_phone.as_deref().map(mask_phone);
     match attach_helper_client(
         state,

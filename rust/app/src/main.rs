@@ -1,4 +1,5 @@
 mod bot_api;
+mod cinema;
 mod config;
 mod db;
 mod emoji;
@@ -7,10 +8,13 @@ mod handlers;
 mod helpers;
 mod markups;
 mod media;
+mod media_delivery;
 mod session_migrate;
 mod state;
+mod stream_proxy;
 #[cfg(test)]
 mod stress_tests;
+mod sub_pipe;
 mod telegram_helpers;
 mod texts;
 
@@ -19,7 +23,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use ferogram::{Client, update::Update};
-use tgcalls::Calls;
 use tokio::process::Command;
 use tracing::{error, info, warn};
 
@@ -31,6 +34,11 @@ use crate::telegram_helpers::{monitor_voice_activity, sync_installed_groups_help
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if sub_pipe::should_run_sub_video_pipe(&args) {
+        return sub_pipe::run_sub_video_pipe(&args).await;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -38,10 +46,9 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "Spector MusicPlayerBot (Rust) v{}\nUsage: music-player-bot [--check | --login-helper | --verify-helper | --version]",
+            "Spector MusicPlayerBot (Rust) v{}\nUsage: music-player-bot [--check | --verify-upload | --login-helper | --verify-helper | --version]",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -51,6 +58,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let check_only = args.iter().any(|a| a == "--check");
+    let verify_upload = args.iter().any(|a| a == "--verify-upload");
     let login_helper = args.iter().any(|a| a == "--login-helper");
     let verify_helper = args.iter().any(|a| a == "--verify-helper");
 
@@ -66,8 +74,156 @@ async fn main() -> Result<()> {
     if check_only {
         return run_preflight_check(&cfg).await;
     }
+    if verify_upload {
+        return run_verify_upload(&cfg).await;
+    }
 
     run_bot(cfg).await
+}
+
+async fn run_verify_upload(cfg: &Config) -> Result<()> {
+    use ferogram::{ForwardOptions, InputMessage, tl};
+
+    let _ = migrate_pyrogram_sqlite_if_needed(
+        &cfg.bot_sqlite_session_path(),
+        &cfg.bot_ferogram_session_path(),
+    )?;
+
+    let (bot, bot_shutdown) = Client::builder()
+        .api_id(cfg.api_id)
+        .api_hash(cfg.api_hash.clone())
+        .session(cfg.bot_ferogram_session_path())
+        .connect()
+        .await
+        .context("Failed to connect bot client")?;
+    if !bot.is_authorized().await? {
+        bot.bot_sign_in(&cfg.bot_token)
+            .await
+            .context("Failed bot_sign_in")?;
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!("sp_upload_verify_{}", std::process::id()));
+    tokio::fs::create_dir_all(&tmp_dir).await?;
+    let video_path = tmp_dir.join("verify_stream.mp4");
+    let thumb_path = tmp_dir.join("verify_thumb.jpg");
+
+    // Generate an >10.5 MB MP4 so ferogram exercises its disk-streaming multi-worker uploader (`upload_streaming_pipelined`).
+    let gen_v = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=24:duration=8",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=8",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-b:v",
+            "22000k",
+            "-minrate",
+            "22000k",
+            "-maxrate",
+            "24000k",
+            "-bufsize",
+            "12000k",
+            "-c:a",
+            "aac",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(&video_path)
+        .status()
+        .await?;
+    if !gen_v.success() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(anyhow!("ffmpeg failed to generate test mp4"));
+    }
+
+    let gen_t = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=navy:s=320x180:d=1",
+            "-frames:v",
+            "1",
+        ])
+        .arg(&thumb_path)
+        .status()
+        .await?;
+    if !gen_t.success() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(anyhow!("ffmpeg failed to generate test jpg"));
+    }
+
+    let size_bytes = tokio::fs::metadata(&video_path).await?.len();
+    let started = std::time::Instant::now();
+    let thumb_uploaded = bot.upload_file(&thumb_path).await?;
+    let uploaded = bot
+        .upload_file(&video_path)
+        .await
+        .context("upload_file failed")?
+        .duration(8.0)
+        .dimensions(1280, 720);
+    let media = uploaded.as_auto_media_with_thumbnail(Some(&thumb_uploaded));
+    let input = InputMessage::html("<b>تست اتصال واقعی آپلود جریانی تلگرام</b>");
+
+    let sent = bot
+        .send_file(cfg.log_group_id, media, &input)
+        .await
+        .context("send_file failed")?;
+    let upload_elapsed = started.elapsed().as_secs_f64();
+
+    let doc = sent.document().context("sent message has no Document")?;
+    let streaming_flag = doc.raw.attributes.iter().any(|a| {
+        matches!(
+            a,
+            tl::enums::DocumentAttribute::Video(v) if v.supports_streaming
+        )
+    });
+
+    let fwd_started = std::time::Instant::now();
+    let fwd_opts = ForwardOptions {
+        drop_author: true,
+        ..Default::default()
+    };
+    let copied = bot
+        .forward_messages(cfg.log_group_id, &[sent.id()], cfg.log_group_id, fwd_opts)
+        .await
+        .context("forward_messages drop_author cache-hit failed")?;
+    let copy_elapsed = fwd_started.elapsed().as_secs_f64();
+    let copied_id = copied.first().map(|m| m.id()).unwrap_or(0);
+
+    println!(
+        "OK LIVE_UPLOAD_VERIFIED: size_mb={:.2}, upload_secs={:.2}, streaming_attr={}, doc_id={}, msg_id={}, forward_copy_id={}, forward_secs={:.2}",
+        size_bytes as f64 / (1024.0 * 1024.0),
+        upload_elapsed,
+        streaming_flag,
+        doc.id(),
+        sent.id(),
+        copied_id,
+        copy_elapsed
+    );
+
+    let mut del_ids = vec![sent.id()];
+    if copied_id > 0 {
+        del_ids.push(copied_id);
+    }
+    telegram_helpers::delete_chat_messages(&bot, cfg.log_group_id, &del_ids).await;
+    let _ = bot.save_session().await;
+    bot_shutdown.cancel();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    Ok(())
 }
 
 async fn run_preflight_check(cfg: &Config) -> Result<()> {
@@ -202,7 +358,7 @@ async fn run_bot(cfg: Config) -> Result<()> {
         ));
     }
 
-    let calls = Arc::new(Calls::new(assistant.clone()));
+    let calls = Arc::new(cfg.build_calls(assistant.clone()));
     let state = Arc::new(AppState::new(
         cfg,
         db,
@@ -211,6 +367,7 @@ async fn run_bot(cfg: Config) -> Result<()> {
         assistant.clone(),
         calls.clone(),
     ));
+    state.refresh_archive_chat_override().await;
 
     helpers::init_saved_helpers(&state, Some(helper_shutdown.clone())).await;
 
@@ -267,7 +424,8 @@ async fn run_bot(cfg: Config) -> Result<()> {
         loop {
             tokio::time::sleep(Duration::from_secs(1800)).await;
             let enabled = emoji::refresh_owner_premium_status(&state_for_premium).await;
-            tracing::debug!(owner_premium_emojis = enabled, "Refreshed owner premium status");
+            state_for_premium.prune_ephemeral_caches().await;
+            tracing::debug!(owner_premium_emojis = enabled, "Refreshed owner premium status and pruned caches");
         }
     });
 

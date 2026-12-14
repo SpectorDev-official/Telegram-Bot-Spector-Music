@@ -22,7 +22,7 @@ use ferogram::Update;
 use ntgcalls::{CallType, ConnectionMode, MediaDescription, StreamMode};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::media::{auto_media_at_probed, auto_media_probed};
+use crate::media::{media_for_probe_mode, probe_source};
 use crate::{error::TgCallsError, Call, CallEvent};
 
 type EventHandler = Arc<dyn Fn(i64, CallEvent) + Send + Sync>;
@@ -77,6 +77,7 @@ enum Command {
     Progress(Reply<Progress>),
     Status(Reply<CallStatus>),
     IsJoined(oneshot::Sender<bool>),
+    Upgrade(ntgcalls::MediaState),
     RouteUpdate(tl::types::UpdateGroupCallParticipants),
     RouteCallEnded(i64),
 }
@@ -91,6 +92,7 @@ struct Worker {
 impl Worker {
     fn spawn(client: ferogram::Client, chat_id: i64, on_event: Option<EventHandler>) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<Command>();
+        let upgrade_tx = tx.downgrade();
 
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -103,6 +105,11 @@ impl Worker {
                 if let Some(handler) = on_event {
                     call.on_event(move |event| handler(chat_id, event));
                 }
+                call.on_upgrade(move |state| {
+                    if let Some(sender) = upgrade_tx.upgrade() {
+                        let _ = sender.send(Command::Upgrade(state));
+                    }
+                });
 
                 // Tracks the *current* stream's position, since ntgcalls'
                 // own time() accumulates across the whole session rather
@@ -119,11 +126,8 @@ impl Worker {
                 while let Some(cmd) = rx.recv().await {
                     match cmd {
                         Command::Play(media, duration, reply) => {
-                            let result = if call.is_joined() {
-                                call.set_stream_sources(StreamMode::Capture, &media).await
-                            } else {
-                                call.create_and_join(media).await
-                            };
+                            let result =
+                                start_or_switch_capture(&mut call, chat_id, media, "Play").await;
                             if result.is_ok() {
                                 track_duration = duration;
                                 seek_offset = Duration::ZERO;
@@ -133,11 +137,8 @@ impl Worker {
                             let _ = reply.send(result);
                         }
                         Command::Seek(media, duration, offset, reply) => {
-                            let result = if call.is_joined() {
-                                call.set_stream_sources(StreamMode::Capture, &media).await
-                            } else {
-                                call.create_and_join(media).await
-                            };
+                            let result =
+                                start_or_switch_capture(&mut call, chat_id, media, "Seek").await;
                             if result.is_ok() {
                                 track_duration = duration;
                                 seek_offset = offset;
@@ -147,37 +148,133 @@ impl Worker {
                             let _ = reply.send(result);
                         }
                         Command::Record(media, reply) => {
-                            let result = async {
+                            let result = tokio::time::timeout(Duration::from_secs(30), async {
                                 if !call.is_joined() {
                                     call.create_and_join(silent_media()).await?;
                                 }
                                 call.record(&media).await
-                            }
-                            .await;
+                            })
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(TgCallsError::TransportParse(String::from(
+                                    "record timed out after 30s",
+                                )))
+                            });
                             let _ = reply.send(result);
                         }
                         Command::Leave(reply) => {
-                            let result = call.leave().await;
+                            let result =
+                                tokio::time::timeout(Duration::from_secs(12), call.leave())
+                                    .await
+                                    .unwrap_or_else(|_| {
+                                        Err(TgCallsError::TransportParse(String::from(
+                                            "leave timed out after 12s",
+                                        )))
+                                    });
                             let _ = reply.send(result);
                             break;
                         }
                         Command::Pause(reply) => {
-                            let _ = reply.send(call.pause().await);
+                            let res =
+                                tokio::time::timeout(Duration::from_secs(12), call.pause())
+                                    .await
+                                    .unwrap_or_else(|_| {
+                                        Err(TgCallsError::TransportParse(String::from(
+                                            "pause timed out after 12s",
+                                        )))
+                                    });
+                            let _ = reply.send(res);
                         }
                         Command::Resume(reply) => {
-                            let _ = reply.send(call.resume().await);
+                            let res =
+                                tokio::time::timeout(Duration::from_secs(12), call.resume())
+                                    .await
+                                    .unwrap_or_else(|_| {
+                                        Err(TgCallsError::TransportParse(String::from(
+                                            "resume timed out after 12s",
+                                        )))
+                                    });
+                            let _ = reply.send(res);
                         }
                         Command::Mute(reply) => {
-                            let _ = reply.send(call.mute().await);
+                            let res = tokio::time::timeout(Duration::from_secs(12), call.mute())
+                                .await
+                                .unwrap_or_else(|_| {
+                                    Err(TgCallsError::TransportParse(String::from(
+                                        "mute timed out after 12s",
+                                    )))
+                                });
+                            let _ = reply.send(res);
                         }
                         Command::Unmute(reply) => {
-                            let _ = reply.send(call.unmute().await);
+                            let res =
+                                tokio::time::timeout(Duration::from_secs(12), call.unmute())
+                                    .await
+                                    .unwrap_or_else(|_| {
+                                        Err(TgCallsError::TransportParse(String::from(
+                                            "unmute timed out after 12s",
+                                        )))
+                                    });
+                            let _ = reply.send(res);
                         }
                         Command::SetVolume(user_id, volume, reply) => {
-                            let _ = reply.send(call.set_volume(user_id, volume).await);
+                            let res = tokio::time::timeout(
+                                Duration::from_secs(12),
+                                call.set_volume(user_id, volume),
+                            )
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(TgCallsError::TransportParse(String::from(
+                                    "set_volume timed out after 12s",
+                                )))
+                            });
+                            let _ = reply.send(res);
                         }
                         Command::GetParticipants(reply) => {
-                            let _ = reply.send(call.get_participants().await);
+                            let res = tokio::time::timeout(
+                                Duration::from_secs(12),
+                                call.get_participants(),
+                            )
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(TgCallsError::TransportParse(String::from(
+                                    "get_participants timed out after 12s",
+                                )))
+                            });
+                            let _ = reply.send(res);
+                        }
+                        Command::Upgrade(state) => {
+                            if call.is_joined() {
+                                let effective = call.media_state().await.unwrap_or(state);
+                                tracing::info!(
+                                    "tgcalls: on_upgrade chat={} muted={} video_paused={} video_stopped={}",
+                                    chat_id,
+                                    effective.muted,
+                                    effective.video_paused,
+                                    effective.video_stopped
+                                );
+                                match tokio::time::timeout(
+                                    Duration::from_secs(12),
+                                    call.sync_media_state(&effective),
+                                )
+                                .await
+                                {
+                                    Ok(Err(e)) => {
+                                        tracing::warn!(
+                                            "tgcalls: sync_media_state failed on upgrade for chat {}: {}",
+                                            chat_id,
+                                            e
+                                        );
+                                    }
+                                    Err(_) => {
+                                        tracing::warn!(
+                                            "tgcalls: sync_media_state timed out on upgrade for chat {}",
+                                            chat_id
+                                        );
+                                    }
+                                    Ok(Ok(())) => {}
+                                }
+                            }
                         }
                         Command::CallType(reply) => {
                             let _ = reply.send(call.call_type().await);
@@ -250,7 +347,12 @@ impl Worker {
         self.tx
             .send(build(reply_tx))
             .map_err(|_| TgCallsError::WorkerGone)?;
-        reply_rx.await.map_err(|_| TgCallsError::WorkerGone)?
+        tokio::time::timeout(Duration::from_secs(50), reply_rx)
+            .await
+            .map_err(|_| {
+                TgCallsError::TransportParse(String::from("call worker response timed out"))
+            })?
+            .map_err(|_| TgCallsError::WorkerGone)?
     }
 }
 
@@ -261,6 +363,75 @@ fn silent_media() -> MediaDescription {
         camera: None,
         screen: None,
     }
+}
+
+async fn start_or_switch_capture(
+    call: &mut Call,
+    chat_id: i64,
+    media: MediaDescription,
+    op_name: &str,
+) -> Result<(), TgCallsError> {
+    let wants_video = media.camera.is_some() || media.screen.is_some();
+    let was_joined = call.is_joined();
+    tracing::info!(
+        "tgcalls: {} start chat={} wants_video={} was_joined={} video_stopped={}",
+        op_name,
+        chat_id,
+        wants_video,
+        was_joined,
+        call.is_video_stopped()
+    );
+    let result = tokio::time::timeout(Duration::from_secs(45), async {
+        if was_joined {
+            if wants_video && call.is_video_stopped() {
+                tracing::info!(
+                    "tgcalls: upgrading chat {} from audio-only join (video_stopped=true) to video via rejoin",
+                    chat_id
+                );
+                let _ = tokio::time::timeout(Duration::from_secs(8), call.leave()).await;
+                call.create_and_join(media).await
+            } else {
+                call.set_stream_sources(StreamMode::Capture, &media).await
+            }
+        } else {
+            call.create_and_join(media).await
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(TgCallsError::TransportParse(format!(
+            "{} timed out after 45s",
+            op_name.to_ascii_lowercase()
+        )))
+    });
+    if let Err(ref e) = result {
+        tracing::warn!("tgcalls: {} failed chat={}: {}", op_name, chat_id, e);
+    } else {
+        tracing::info!(
+            "tgcalls: {} ready chat={} wants_video={} video_stopped={}",
+            op_name,
+            chat_id,
+            wants_video,
+            call.is_video_stopped()
+        );
+        if wants_video {
+            if let Ok(ms) = call.media_state().await {
+                if !ms.video_stopped {
+                    if let Ok(Err(e)) =
+                        tokio::time::timeout(Duration::from_secs(8), call.sync_media_state(&ms))
+                            .await
+                    {
+                        tracing::warn!(
+                            "tgcalls: initial sync_media_state failed for chat {}: {}",
+                            chat_id,
+                            e
+                        );
+                    }
+                }
+            }
+        }
+    }
+    result
 }
 
 /// Chat-keyed manager on top of [`Call`]. One instance covers every chat
@@ -278,12 +449,67 @@ fn silent_media() -> MediaDescription {
 /// calls.play(-100123456789, "video.mp4").await.unwrap();
 /// # }
 /// ```
+/// Resolution, frame rate, and audio-only stream policy for [`Calls::play_with_profile`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoProfile {
+    pub max_width: i16,
+    pub max_height: i16,
+    pub fps: u8,
+    pub force_audio_only: bool,
+}
+
+impl VideoProfile {
+    pub const fn sd_480() -> Self {
+        Self {
+            max_width: 854,
+            max_height: 480,
+            fps: 24,
+            force_audio_only: false,
+        }
+    }
+
+    pub const fn eco_360() -> Self {
+        Self {
+            max_width: 640,
+            max_height: 360,
+            fps: 20,
+            force_audio_only: false,
+        }
+    }
+
+    pub const fn hd_720() -> Self {
+        Self {
+            max_width: 1280,
+            max_height: 720,
+            fps: 30,
+            force_audio_only: false,
+        }
+    }
+
+    pub const fn audio_only() -> Self {
+        Self {
+            max_width: 854,
+            max_height: 480,
+            fps: 24,
+            force_audio_only: true,
+        }
+    }
+}
+
+impl Default for VideoProfile {
+    fn default() -> Self {
+        Self::sd_480()
+    }
+}
+
 #[derive(Clone)]
 pub struct Calls {
     client: ferogram::Client,
     active: Arc<tokio::sync::Mutex<HashMap<i64, Worker>>>,
     event_handler: Arc<std::sync::Mutex<Option<EventHandler>>>,
     max_concurrent: Option<usize>,
+    default_video_profile: VideoProfile,
+    subtitle_burner: Option<std::path::PathBuf>,
 }
 
 impl Calls {
@@ -293,7 +519,28 @@ impl Calls {
             active: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             event_handler: Arc::new(std::sync::Mutex::new(None)),
             max_concurrent: None,
+            default_video_profile: VideoProfile::default(),
+            subtitle_burner: None,
         }
+    }
+
+    /// Configures an external video subtitle-burning pipe helper binary (`<bin> --sub-video-pipe ...`)
+    /// used whenever probed sources contain a soft text subtitle stream.
+    pub fn with_subtitle_burner(mut self, bin: impl Into<std::path::PathBuf>) -> Self {
+        self.subtitle_burner = Some(bin.into());
+        self
+    }
+
+    /// Override the default [`VideoProfile`] used by [`Calls::play`] and [`Calls::seek`].
+    pub fn with_default_video_profile(mut self, profile: VideoProfile) -> Self {
+        self.default_video_profile = profile;
+        self
+    }
+
+    /// Cap how many chats can keep a live worker thread at once.
+    pub fn with_max_concurrent(mut self, max_concurrent: usize) -> Self {
+        self.max_concurrent = Some(max_concurrent);
+        self
     }
 
     /// Same as [`Calls::new`], but caps how many chats can have an active
@@ -372,9 +619,53 @@ impl Calls {
         }
     }
 
+    async fn prepare_media(
+        &self,
+        source: &str,
+        offset: Duration,
+        profile: VideoProfile,
+    ) -> Result<(MediaDescription, Option<Duration>), TgCallsError> {
+        let probed = probe_source(source).await;
+        if profile.force_audio_only {
+            if !probed.has_audio {
+                return Err(TgCallsError::UnplayableSource(String::from(
+                    "no playable audio stream found",
+                )));
+            }
+        } else if !probed.has_audio && !probed.has_video {
+            return Err(TgCallsError::UnplayableSource(String::from(
+                "no playable audio or video stream found",
+            )));
+        }
+        let media = media_for_probe_mode(
+            source,
+            &probed,
+            profile.max_width,
+            profile.max_height,
+            profile.fps,
+            offset,
+            profile.force_audio_only,
+            self.subtitle_burner.as_deref(),
+        );
+        Ok((media, probed.duration))
+    }
+
     pub async fn play(&self, chat_id: i64, source: impl Into<String>) -> Result<(), TgCallsError> {
+        self.play_with_profile(chat_id, source, self.default_video_profile)
+            .await
+    }
+
+    /// Like [`Calls::play`], with an explicit [`VideoProfile`] (for example
+    /// [`VideoProfile::audio_only`] to stream only audio or [`VideoProfile::eco_360`]
+    /// to lower CPU/bandwidth).
+    pub async fn play_with_profile(
+        &self,
+        chat_id: i64,
+        source: impl Into<String>,
+        profile: VideoProfile,
+    ) -> Result<(), TgCallsError> {
         let source = source.into();
-        let (media, duration) = auto_media_probed(&source, 1280, 720, 30).await;
+        let (media, duration) = self.prepare_media(&source, Duration::ZERO, profile).await?;
 
         let worker = self.get_or_create(chat_id).await?;
         let res = worker.send(|r| Command::Play(media, duration, r)).await;
@@ -395,8 +686,20 @@ impl Calls {
         source: impl Into<String>,
         offset: Duration,
     ) -> Result<(), TgCallsError> {
+        self.seek_with_profile(chat_id, source, offset, self.default_video_profile)
+            .await
+    }
+
+    /// Like [`Calls::seek`], with an explicit [`VideoProfile`].
+    pub async fn seek_with_profile(
+        &self,
+        chat_id: i64,
+        source: impl Into<String>,
+        offset: Duration,
+        profile: VideoProfile,
+    ) -> Result<(), TgCallsError> {
         let source = source.into();
-        let (media, duration) = auto_media_at_probed(&source, offset, 1280, 720, 30).await;
+        let (media, duration) = self.prepare_media(&source, offset, profile).await?;
 
         let worker = self.get_or_create(chat_id).await?;
         let res = worker

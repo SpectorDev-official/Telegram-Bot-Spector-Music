@@ -51,7 +51,8 @@ pub fn why_us_html() -> String {
 <hr/>
 <table bordered striped compact>
 <tr><th>قابلیت</th><th>شرح کوتاه</th></tr>
-<tr><td><b>پخش چندپلتفرمه</b></td><td>یوتیوب، ساندکلود، فایل تلگرام و لینک مستقیم</td></tr>
+<tr><td><b>پخش چندپلتفرمه</b></td><td>یوتیوب، ساندکلود، فایل تلگرام، سینما و لینک مستقیم</td></tr>
+<tr><td><b>ارسال فایل تلگرام</b></td><td>دانلود فوری فایل صوتی/ویدیویی با کاور در گروه و پیوی</td></tr>
 <tr><td><b>پنل کنترل هوشمند</b></td><td>دکمه های کنترلی، نوار پیشرفت زنده و ویرایش فوری</td></tr>
 <tr><td><b>صف پخش گروهی</b></td><td>ثبت درخواست های متعدد و پخش نوبتی بدون وقفه</td></tr>
 <tr><td><b>آمار ویس کال</b></td><td>ثبت دقیق مدت، درصد و رتبه حضور اعضا در تماس</td></tr>
@@ -78,7 +79,7 @@ pub fn help_text_html() -> String {
 <li>ربات را به گروه اضافه و فول ادمین کنید.</li>
 <li>دستور <code>نصب</code> را در گروه ارسال کنید.</li>
 <li>اکانت کمکی به صورت خودکار (یا با دکمه افزودن هلپر) وارد گروه می شود.</li>
-<li>با <code>پخش نام آهنگ</code> یا <code>راهنما</code> شروع کنید.</li>
+<li>با <code>پخش نام آهنگ</code>، <code>فیلم نام فیلم</code> یا <code>راهنما</code> شروع کنید و با دکمه های زنده <b>پنل پلیر</b> (تنظیم رسانه) پخش را مدیریت نمایید.</li>
 </ol>
 <footer>در صورت نیاز از دکمه گپ پشتیبانی استفاده کنید</footer>"#
     )
@@ -378,11 +379,12 @@ pub fn text_telegram_html() -> String {
 pub fn text_melody_html() -> String {
     let music = tag(emoji::MUSIC);
     format!(
-        r#"<h3>{music} جستجو و پخش موزیک</h3>
-<p>نام آهنگ، خواننده یا لینک مستقیم را جلوی دستور بنویسید تا نتایج نمایش داده شوند:</p>
+        r#"<h3>{music} جستجو، پخش و دانلود موزیک</h3>
+<p>نام آهنگ، خواننده یا لینک مستقیم را جلوی دستور بفرستید تا در ویس چت پخش شود یا فایل کامل با کاور در تلگرام ارسال گردد (در گروه و پیوی):</p>
 <table bordered compact>
 <tr><th>فارسی</th><th>English</th></tr>
 <tr><td><code>پخش نام آهنگ</code></td><td><code>play song name</code></td></tr>
+<tr><td><code>دانلود نام آهنگ</code></td><td><code>dl song name</code></td></tr>
 <tr><td><code>پخش لینک مستقیم</code></td><td><code>play url</code></td></tr>
 </table>"#
     )
@@ -391,11 +393,12 @@ pub fn text_melody_html() -> String {
 pub fn text_youtube_html() -> String {
     let tv = tag(emoji::TV);
     format!(
-        r#"<h3>{tv} جستجو و پخش از یوتیوب</h3>
-<p>نام ویدیو یا لینک یوتیوب را همراه دستور بفرستید و گزینه «یوتیوب» را انتخاب کنید:</p>
+        r#"<h3>{tv} جستجو، پخش و دانلود از یوتیوب</h3>
+<p>نام ویدیو یا لینک یوتیوب را همراه دستور بفرستید تا در ویس چت پخش کنید یا صوت/ویدیوی آن را مستقیماً داخل تلگرام بگیرید (در گروه و پیوی):</p>
 <table bordered compact>
 <tr><th>فارسی</th><th>English</th></tr>
 <tr><td><code>پخش لینک یوتیوب</code></td><td><code>play YouTube Link</code></td></tr>
+<tr><td><code>دانلود لینک یوتیوب</code></td><td><code>dl YouTube Link</code></td></tr>
 </table>"#
     )
 }
@@ -449,8 +452,11 @@ pub fn text_control_html() -> String {
 <table bordered striped compact>
 <tr><th>فارسی</th><th>English</th></tr>
 <tr><td><code>پخش</code></td><td><code>play</code></td></tr>
+<tr><td><code>مکث</code> / <code>ادامه</code></td><td><code>Pause</code> / <code>Resume</code></td></tr>
+<tr><td><code>بعدی</code></td><td><code>Skip</code> / <code>Next</code></td></tr>
 <tr><td><code>توقف</code> / <code>اتمام</code></td><td><code>Stop</code> / <code>End</code></td></tr>
-</table>"#
+</table>
+<footer>در حین پخش، همه این دکمه ها به همراه تنظیم صدا و زمان روی <b>پنل پلیر</b> نیز فعال هستند</footer>"#
     )
 }
 
@@ -530,10 +536,11 @@ pub fn text_seek_html() -> String {
     let right = tag(emoji::RIGHT);
     format!(
         r#"<h3>{right} جابه جایی زمان پخش</h3>
+<p>عدد جلوی دستور بر حسب <b>ثانیه</b> است؛ همچنین در <b>پنل پلیر</b> دکمه های فوری <code>-10s</code>، <code>+10s</code>، <code>-30s</code>، <code>+30s</code> و برای فیلم ها <code>-5m</code> / <code>+5m</code> قرار دارند:</p>
 <table bordered compact>
 <tr><th>فارسی</th><th>English</th></tr>
 <tr><td><code>جلو 15</code></td><td><code>Seek 15</code></td></tr>
-<tr><td><code>عقب 15</code></td><td>-</td></tr>
+<tr><td><code>عقب 15</code></td><td><code>Seek back</code> (دکمه پنل)</td></tr>
 </table>"#
     )
 }
@@ -676,6 +683,8 @@ pub fn sudo_help_html() -> String {
 <table bordered striped compact>
 <tr><th>دستور</th><th>کاربرد</th></tr>
 <tr><td><code>پنل سودو</code></td><td>باز کردن منوی مدیریت سودو</td></tr>
+<tr><td><code>پنل کش</code></td><td>مدیریت و تنظیم کانال کش مدیا</td></tr>
+<tr><td><code>تنظیم کانال کش</code></td><td>ست کردن کانال با آیدی، یوزرنیم یا فروارد</td></tr>
 <tr><td><code>لیست گروه ها</code></td><td>دریافت فایل گروه های فعال</td></tr>
 <tr><td><code>لیست گروه اخراجی</code></td><td>دریافت فایل گروه های خارج شده</td></tr>
 <tr><td><code>لیست سودو</code></td><td>مشاهده فهرست سودوها</td></tr>
@@ -687,10 +696,11 @@ pub fn vice_help_html() -> String {
     let star = tag(emoji::STAR);
     format!(
         r#"<h3>{star} راهنمای پنل معاون</h3>
-<p>مدیریت سودوها و ماژول های پخش ربات در اختیار شماست.</p>
+<p>مدیریت سودوها، کانال کش و ماژول های پخش ربات در اختیار شماست.</p>
 <table bordered striped compact>
 <tr><th>بخش</th><th>دستورات</th></tr>
 <tr><td><b>پنل</b></td><td><code>پنل مالک</code></td></tr>
+<tr><td><b>کانال کش</b></td><td><code>پنل کش</code> • <code>تنظیم کانال کش @channel</code></td></tr>
 <tr><td><b>سودو</b></td><td><code>افزودن سودو</code> • <code>حذف سودو</code> • <code>لیست سودو</code></td></tr>
 <tr><td><b>ماژول ها</b></td><td><code>یوتیوب روشن</code>/<code>خاموش</code> • <code>ملودی روشن</code>/<code>خاموش</code> • <code>موزیکدل روشن</code>/<code>خاموش</code></td></tr>
 </table>"#
@@ -704,6 +714,7 @@ pub fn owner_help_html() -> String {
 <table bordered striped compact>
 <tr><th>بخش</th><th>دستورات</th></tr>
 <tr><td><b>پنل اصلی</b></td><td><code>پنل مالک</code></td></tr>
+<tr><td><b>کانال کش مدیا</b></td><td><code>پنل کش</code> • <code>تنظیم کانال کش -100...</code> (پشتیبانی از فروارد)</td></tr>
 <tr><td><b>مدیریت هلپر</b></td><td><code>پنل مالک</code> بخش <b>مدیریت هلپرها</b> (ورود زنده با شماره یا سشن، تعویض هلپر، توزیع خودکار)</td></tr>
 <tr><td><b>معاونین</b></td><td><code>افزودن معاون</code> • <code>حذف معاون</code> • <code>لیست معاون</code></td></tr>
 <tr><td><b>محدودیت نصب</b></td><td><code>محدودیت 100</code> • <code>محدودیت نصب روشن</code>/<code>خاموش</code> • <code>خروج خودکار روشن</code>/<code>خاموش</code></td></tr>
@@ -725,6 +736,49 @@ pub fn god_help_html() -> String {
 <tr><td><code>لیست مالک</code></td><td>مشاهده فهرست مالکین ربات</td></tr>
 </table>
 <footer>تمامی دستورات راهنمای مالک و معاون نیز برای شما فعال است</footer>"#
+    )
+}
+
+pub fn text_cinema_html() -> String {
+    let video = tag(emoji::VIDEO);
+    let tv = tag(emoji::TV);
+    format!(
+        r#"<h3>{video} بخش سینما (فیلم و سریال موورا)</h3>
+<p>با جستجوی نام فیلم یا سریال، پوستر، امتیاز IMDb، خلاصه داستان، تیزر و انتخاب کیفیت را مشاهده و مستقیم در ویس چت پخش کنید یا فایل آن را داخل تلگرام بگیرید:</p>
+<table bordered striped compact>
+<tr><th>دستور / دکمه</th><th>کاربرد</th></tr>
+<tr><td><code>فیلم</code></td><td>باز کردن مرکز سینما (برترین ها، تازه ها و ژانرها)</td></tr>
+<tr><td><code>فیلم نام فیلم</code></td><td>جستجوی فیلم و سریال با پیش نمایش کامل</td></tr>
+<tr><td><code>سریال نام سریال</code></td><td>جستجوی اختصاصی سریال همراه انتخاب فصل و قسمت</td></tr>
+<tr><td><code>ادامه تماشا</code></td><td>مشاهده و ادامه فیلم ها از آخرین دقیقه ذخیره شده</td></tr>
+<tr><td><code>تنظیمات سینما</code></td><td>مدیریت دسترسی اعضا، کیفیت پیش فرض (Eco 360p یا متعادل 480p)، حالت صوتی و پخش خودکار {tv}</td></tr>
+<tr><td><code>ارسال ویدیو داخل تلگرام</code></td><td>دریافت کش شده و مستقیم فایل ویدیو داخل ربات بدون خروج از تلگرام</td></tr>
+<tr><td><code>پخش صوتی فیلم (کم مصرف)</code></td><td>پخش صدای فیلم در ویس چت با کمترین فشار روی سرور هنگام شلوغی</td></tr>
+</table>
+<footer>در صورت نیاز، بخش سینما و سطوح دسترسی برای هر گروه جداگانه قابل تنظیم است</footer>"#
+    )
+}
+
+pub fn text_player_panel_html() -> String {
+    let mixer = tag(emoji::MIXER);
+    let play = tag(emoji::PLAY);
+    let vol = tag(emoji::VOL_UP);
+    let right = tag(emoji::RIGHT);
+    let tv = tag(emoji::TV);
+    format!(
+        r#"<h3>{mixer} راهنمای پنل پلیر و تنظیم رسانه</h3>
+<p>پس از شروع هر آهنگ، کلیپ، فیلم یا سریال، یک کارت کنترلی (<b>پنل پلیر</b>) همراه خط زمان زنده زیر پیام باز می شود تا بدون نیاز به تایپ دستور، رسانه را تنظیم کنید:</p>
+<table bordered striped compact>
+<tr><th>دکمه روی پنل</th><th>کارکرد واقعی</th></tr>
+<tr><td><b>نوار زمان</b> (<code>00:00 | ...</code>)</td><td>نمایش لحظه ای زمان سپری شده و باقیمانده رسانه</td></tr>
+<tr><td><code>توقف</code> • <code>مکث</code> / <code>ادامه</code> {play}</td><td>قطع کامل پخش یا مکث و ادامه فوری (با ذخیره خودکار دقیقه فیلم)</td></tr>
+<tr><td><code>تکرار</code> / <code>رسانه بعدی</code></td><td>تکرار مداوم رسانه فعلی یا پرش به مورد بعدی در زمان فعال بودن صف</td></tr>
+<tr><td><code>-10%</code> • <code>100%</code> • <code>+10%</code> • <code>بیصدا</code> / <code>باصدا</code> {vol}</td><td>تنظیم سطح صدای پخش از <code>1%</code> تا <code>200%</code> و قطع یا وصل صدا</td></tr>
+<tr><td><code>-10s</code> / <code>+10s</code> • <code>-30s</code> / <code>+30s</code> • <code>-5m</code> / <code>+5m</code> {right}</td><td>عقب و جلو بردن دقیق زمان (برای فیلم ها پرش <code>30</code> ثانیه و <code>5</code> دقیقه نمایش داده می شود)</td></tr>
+<tr><td><code>بستن پنل</code> • <code>باز کردن پنل</code></td><td>بستن موقت ظاهر پنل برای خلوت ماندن گروه بدون قطع شدن پخش و بازگردانی دوباره با یک کلیک</td></tr>
+</table>
+<p>{tv} <b>نکته تنظیمات رسانه:</b> در کنار دکمه های پنل پلیر، با دستور <code>تنظیمات سینما</code> می توانید کیفیت پیش فرض گروه (متعادل 480p، کم مصرف Eco 360p یا صوتی تنها) و پخش خودکار قسمت بعد را تغییر دهید.</p>
+<footer>تنها درخواست کننده رسانه، مدیران پلیر، معاونین و مالک ربات مجاز به تغییر تنظیمات پنل هستند</footer>"#
     )
 }
 
@@ -764,5 +818,25 @@ mod tests {
         assert!(cfg.contains("<ol><li><a href=\"tg://user?id=2\">Admin</a></li></ol>"));
         assert!(!cfg.contains("<br/></td>"));
         assert!(!cfg.contains('\u{200c}'));
+
+        let panel = text_player_panel_html();
+        assert!(panel.contains("پنل پلیر و تنظیم رسانه"));
+        assert!(panel.contains("توقف"));
+        assert!(panel.contains("بستن پنل"));
+        assert!(panel.contains("-30s"));
+        assert!(panel.contains("-5m"));
+        assert!(panel.contains("تنظیمات سینما"));
+        assert!(!panel.contains('\u{200c}'));
+
+        let cin = text_cinema_html();
+        assert!(!cin.contains("لینک دانلود"));
+        assert!(cin.contains("ارسال ویدیو داخل تلگرام"));
+        assert!(cin.contains("Eco 360p"));
+        assert!(!cin.contains('\u{200c}'));
+
+        let seek = text_seek_html();
+        assert!(seek.contains("+30s"));
+        assert!(seek.contains("+5m"));
+        assert!(!seek.contains('\u{200c}'));
     }
 }

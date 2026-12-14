@@ -8,6 +8,42 @@ use mongodb::{Client, Collection, options::ClientOptions};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CinemaPlaybackMeta {
+    #[serde(default)]
+    pub media_type: String,
+    #[serde(default)]
+    pub item_id: i64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub episode_title: Option<String>,
+    #[serde(default)]
+    pub season_idx: Option<usize>,
+    #[serde(default)]
+    pub episode_idx: Option<usize>,
+    #[serde(default)]
+    pub quality_label: String,
+    #[serde(default)]
+    pub is_trailer: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CinemaBookmark {
+    pub key: String,
+    pub title: String,
+    #[serde(default)]
+    pub episode_label: Option<String>,
+    #[serde(default)]
+    pub quality_label: String,
+    #[serde(default)]
+    pub position_sec: i64,
+    #[serde(default)]
+    pub duration_sec: i64,
+    #[serde(default)]
+    pub updated_unix: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QueueItem {
     pub path: String,
     pub title: String,
@@ -26,13 +62,120 @@ pub struct QueueItem {
     pub download_url: Option<String>,
     #[serde(default)]
     pub file_id: Option<String>,
+    #[serde(default)]
+    pub cinema_meta: Option<CinemaPlaybackMeta>,
 }
 
 fn default_true() -> bool {
     true
 }
 
+fn default_false() -> bool {
+    false
+}
+
+fn default_cinema_access_mode() -> String {
+    String::from("browse_all")
+}
+
+fn default_cinema_quality_pref() -> String {
+    String::from("balanced")
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CinemaCacheEntry {
+    #[serde(rename = "_id")]
+    pub key: String,
+    #[serde(default)]
+    pub media_type: String,
+    #[serde(default)]
+    pub item_id: i64,
+    #[serde(default)]
+    pub season_num: usize,
+    #[serde(default)]
+    pub episode_num: usize,
+    #[serde(default)]
+    pub resolution: i32,
+    #[serde(default)]
+    pub source_chat_id: i64,
+    #[serde(default)]
+    pub source_msg_id: i32,
+    #[serde(default)]
+    pub doc_id: i64,
+    #[serde(default)]
+    pub access_hash: i64,
+    #[serde(default)]
+    pub file_size: i64,
+    #[serde(default)]
+    pub duration_secs: i64,
+    #[serde(default)]
+    pub width: i32,
+    #[serde(default)]
+    pub height: i32,
+    #[serde(default)]
+    pub quality_label: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub created_unix: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MediaCacheSettings {
+    pub archive_chat_id: Option<i64>,
+    #[serde(default)]
+    pub archive_title: Option<String>,
+    #[serde(default)]
+    pub archive_username: Option<String>,
+    #[serde(default)]
+    pub updated_by: Option<i64>,
+    #[serde(default)]
+    pub updated_unix: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MediaCacheEntry {
+    #[serde(rename = "_id")]
+    pub key: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub is_video: bool,
+    #[serde(default)]
+    pub source_chat_id: i64,
+    #[serde(default)]
+    pub source_msg_id: i32,
+    #[serde(default)]
+    pub doc_id: i64,
+    #[serde(default)]
+    pub access_hash: i64,
+    #[serde(default)]
+    pub file_size: i64,
+    #[serde(default)]
+    pub duration_secs: i64,
+    #[serde(default)]
+    pub width: i32,
+    #[serde(default)]
+    pub height: i32,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub performer: String,
+    #[serde(default)]
+    pub thumb_url: Option<String>,
+    #[serde(default)]
+    pub created_unix: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MediaCacheStats {
+    pub cinema_count: u64,
+    pub cinema_bytes: i64,
+    pub media_count: u64,
+    pub media_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupDoc {
     #[serde(rename = "_id")]
     pub id: i64,
@@ -50,6 +193,57 @@ pub struct GroupDoc {
     pub preferred_helper_id: Option<i64>,
     #[serde(default)]
     pub voice_stats: HashMap<String, i64>,
+    #[serde(default = "default_true")]
+    pub cinema_enabled: bool,
+    #[serde(default = "default_cinema_access_mode")]
+    pub cinema_access_mode: String,
+    #[serde(default = "default_false")]
+    pub cinema_allow_links: bool,
+    #[serde(default = "default_true")]
+    pub cinema_auto_next: bool,
+    #[serde(default = "default_cinema_quality_pref")]
+    pub cinema_quality_pref: String,
+    #[serde(default)]
+    pub cinema_bookmarks: Vec<CinemaBookmark>,
+}
+
+impl Default for GroupDoc {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            title: String::new(),
+            queue_mode: false,
+            queue: Vec::new(),
+            player_admins: Vec::new(),
+            player_vices: Vec::new(),
+            preferred_helper_id: None,
+            voice_stats: HashMap::new(),
+            cinema_enabled: true,
+            cinema_access_mode: default_cinema_access_mode(),
+            cinema_allow_links: false,
+            cinema_auto_next: true,
+            cinema_quality_pref: default_cinema_quality_pref(),
+            cinema_bookmarks: Vec::new(),
+        }
+    }
+}
+
+impl GroupDoc {
+    pub fn effective_cinema_access_mode(&self) -> &str {
+        match self.cinema_access_mode.as_str() {
+            "admins" | "everyone" | "browse_all" => self.cinema_access_mode.as_str(),
+            _ => "browse_all",
+        }
+    }
+
+    pub fn effective_cinema_quality_pref(&self) -> &str {
+        match self.cinema_quality_pref.as_str() {
+            "dubbed" | "high" | "1080p" | "balanced" | "eco" | "audio" => {
+                self.cinema_quality_pref.as_str()
+            }
+            _ => "balanced",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -104,6 +298,7 @@ pub struct ModuleSettings {
     pub yt: bool,
     pub mz: bool,
     pub md: bool,
+    pub cinema: bool,
 }
 
 impl Default for ModuleSettings {
@@ -112,6 +307,7 @@ impl Default for ModuleSettings {
             yt: true,
             mz: true,
             md: true,
+            cinema: true,
         }
     }
 }
@@ -137,6 +333,8 @@ pub struct Database {
     pub users: Collection<Document>,
     pub kicked_groups: Collection<Document>,
     pub helpers: Collection<Document>,
+    pub cinema_cache: Collection<Document>,
+    pub media_cache: Collection<Document>,
     db: mongodb::Database,
 }
 
@@ -146,6 +344,7 @@ impl Database {
             .await
             .with_context(|| format!("Failed to parse MongoDB URI {uri}"))?;
         options.server_selection_timeout = Some(Duration::from_secs(5));
+        options.connect_timeout = Some(Duration::from_secs(5));
         let client = Client::with_options(options)?;
         let db = client.database("MusicBotDB");
         db.run_command(doc! { "ping": 1 })
@@ -158,6 +357,8 @@ impl Database {
             users: db.collection("users"),
             kicked_groups: db.collection("kicked_groups"),
             helpers: db.collection("helpers"),
+            cinema_cache: db.collection("cinema_cache"),
+            media_cache: db.collection("media_cache"),
             db,
         })
     }
@@ -195,6 +396,12 @@ impl Database {
             "player_admins": &group.player_admins,
             "player_vices": &group.player_vices,
             "voice_stats": doc! {},
+            "cinema_enabled": group.cinema_enabled,
+            "cinema_access_mode": &group.cinema_access_mode,
+            "cinema_allow_links": group.cinema_allow_links,
+            "cinema_auto_next": group.cinema_auto_next,
+            "cinema_quality_pref": &group.cinema_quality_pref,
+            "cinema_bookmarks": [],
         };
         if let Some(hid) = group.preferred_helper_id {
             doc.insert("preferred_helper_id", hid);
@@ -282,6 +489,77 @@ impl Database {
         self.groups
             .update_one(doc! { "_id": chat_id }, doc! { "$set": { "queue": [] } })
             .await?;
+        Ok(())
+    }
+
+    pub async fn set_group_cinema_bool(
+        &self,
+        chat_id: i64,
+        field: &str,
+        value: bool,
+    ) -> Result<()> {
+        self.groups
+            .update_one(doc! { "_id": chat_id }, doc! { "$set": { field: value } })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_group_cinema_str(
+        &self,
+        chat_id: i64,
+        field: &str,
+        value: &str,
+    ) -> Result<()> {
+        self.groups
+            .update_one(doc! { "_id": chat_id }, doc! { "$set": { field: value } })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn upsert_group_cinema_bookmark(
+        &self,
+        chat_id: i64,
+        bookmark: CinemaBookmark,
+    ) -> Result<()> {
+        let Some(mut group) = self.get_group(chat_id).await? else {
+            return Ok(());
+        };
+        group.cinema_bookmarks.retain(|b| b.key != bookmark.key);
+        group.cinema_bookmarks.insert(0, bookmark);
+        group.cinema_bookmarks.truncate(15);
+        let arr: Vec<Bson> = group
+            .cinema_bookmarks
+            .iter()
+            .filter_map(|b| bson::to_bson(b).ok())
+            .collect();
+        self.groups
+            .update_one(
+                doc! { "_id": chat_id },
+                doc! { "$set": { "cinema_bookmarks": arr } },
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn remove_group_cinema_bookmark(&self, chat_id: i64, key: &str) -> Result<()> {
+        let Some(mut group) = self.get_group(chat_id).await? else {
+            return Ok(());
+        };
+        let prev = group.cinema_bookmarks.len();
+        group.cinema_bookmarks.retain(|b| b.key != key);
+        if group.cinema_bookmarks.len() != prev {
+            let arr: Vec<Bson> = group
+                .cinema_bookmarks
+                .iter()
+                .filter_map(|b| bson::to_bson(b).ok())
+                .collect();
+            self.groups
+                .update_one(
+                    doc! { "_id": chat_id },
+                    doc! { "$set": { "cinema_bookmarks": arr } },
+                )
+                .await?;
+        }
         Ok(())
     }
 
@@ -528,7 +806,53 @@ impl Database {
             yt: d.get_bool("yt").unwrap_or(true),
             mz: d.get_bool("mz").unwrap_or(true),
             md: d.get_bool("md").unwrap_or(true),
+            cinema: d.get_bool("cinema").unwrap_or(true),
         })
+    }
+
+    pub async fn get_relay_token(&self, relay_url: &str, bot_id: i64) -> Result<Option<String>> {
+        let Some(d) = self
+            .settings
+            .find_one(doc! { "_id": "movra_relay_token" })
+            .await?
+        else {
+            return Ok(None);
+        };
+        let saved_url = d.get_str("relay_url").unwrap_or("");
+        let saved_bot_id = bson_to_i64(d.get("bot_id")).unwrap_or(0);
+        if saved_url != relay_url || saved_bot_id != bot_id {
+            return Ok(None);
+        }
+        Ok(d.get_str("bot_token")
+            .ok()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string))
+    }
+
+    pub async fn save_relay_token(
+        &self,
+        relay_url: &str,
+        bot_id: i64,
+        bot_username: &str,
+        bot_token: &str,
+    ) -> Result<()> {
+        self.settings
+            .update_one(
+                doc! { "_id": "movra_relay_token" },
+                doc! {
+                    "$set": {
+                        "relay_url": relay_url,
+                        "bot_id": bot_id,
+                        "bot_username": bot_username,
+                        "bot_token": bot_token,
+                        "updated_at": BsonDateTime::now(),
+                    }
+                },
+            )
+            .upsert(true)
+            .await?;
+        Ok(())
     }
 
     pub async fn set_module_flag(&self, field: &str, value: bool) -> Result<()> {
@@ -762,6 +1086,253 @@ impl Database {
             .await?;
         Ok(())
     }
+
+    pub async fn get_cinema_cache(&self, key: &str) -> Result<Option<CinemaCacheEntry>> {
+        let Some(d) = self.cinema_cache.find_one(doc! { "_id": key }).await? else {
+            return Ok(None);
+        };
+        Ok(parse_cinema_cache_doc(&d))
+    }
+
+    pub async fn find_cinema_cache_for_item(
+        &self,
+        media_type: &str,
+        item_id: i64,
+        season_num: usize,
+        episode_num: usize,
+    ) -> Result<Option<CinemaCacheEntry>> {
+        let mut cursor = self
+            .cinema_cache
+            .find(doc! {
+                "media_type": media_type,
+                "item_id": item_id,
+                "season_num": season_num as i64,
+                "episode_num": episode_num as i64,
+            })
+            .await?;
+        let mut best: Option<CinemaCacheEntry> = None;
+        while let Some(d) = cursor.try_next().await? {
+            if let Some(entry) = parse_cinema_cache_doc(&d) {
+                let replace = best.as_ref().is_none_or(|b| {
+                    (entry.resolution, entry.created_unix) > (b.resolution, b.created_unix)
+                });
+                if replace {
+                    best = Some(entry);
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    pub async fn upsert_cinema_cache(&self, entry: &CinemaCacheEntry) -> Result<()> {
+        let d = doc! {
+            "_id": &entry.key,
+            "media_type": &entry.media_type,
+            "item_id": entry.item_id,
+            "season_num": entry.season_num as i64,
+            "episode_num": entry.episode_num as i64,
+            "resolution": entry.resolution,
+            "source_chat_id": entry.source_chat_id,
+            "source_msg_id": entry.source_msg_id,
+            "doc_id": entry.doc_id,
+            "access_hash": entry.access_hash,
+            "file_size": entry.file_size,
+            "duration_secs": entry.duration_secs,
+            "width": entry.width,
+            "height": entry.height,
+            "quality_label": &entry.quality_label,
+            "title": &entry.title,
+            "created_unix": entry.created_unix,
+        };
+        self.cinema_cache
+            .update_one(doc! { "_id": &entry.key }, doc! { "$set": d })
+            .upsert(true)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_cinema_cache(&self, key: &str) -> Result<()> {
+        self.cinema_cache.delete_one(doc! { "_id": key }).await?;
+        Ok(())
+    }
+
+    pub async fn get_media_cache_settings(&self) -> Result<MediaCacheSettings> {
+        let Some(d) = self
+            .settings
+            .find_one(doc! { "_id": "media_cache_settings" })
+            .await?
+        else {
+            return Ok(MediaCacheSettings::default());
+        };
+        Ok(MediaCacheSettings {
+            archive_chat_id: bson_to_i64(d.get("archive_chat_id")),
+            archive_title: d.get_str("archive_title").ok().map(str::to_string),
+            archive_username: d.get_str("archive_username").ok().map(str::to_string),
+            updated_by: bson_to_i64(d.get("updated_by")),
+            updated_unix: bson_to_i64(d.get("updated_unix")).unwrap_or(0),
+        })
+    }
+
+    pub async fn set_media_cache_chat_id(
+        &self,
+        chat_id: i64,
+        title: Option<&str>,
+        username: Option<&str>,
+        updated_by: i64,
+    ) -> Result<()> {
+        let mut set_doc = doc! {
+            "archive_chat_id": chat_id,
+            "updated_by": updated_by,
+            "updated_unix": chrono::Utc::now().timestamp(),
+        };
+        if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+            set_doc.insert("archive_title", t.trim());
+        } else {
+            set_doc.insert("archive_title", Bson::Null);
+        }
+        if let Some(u) = username.filter(|s| !s.trim().is_empty()) {
+            set_doc.insert("archive_username", u.trim());
+        } else {
+            set_doc.insert("archive_username", Bson::Null);
+        }
+        self.settings
+            .update_one(
+                doc! { "_id": "media_cache_settings" },
+                doc! { "$set": set_doc },
+            )
+            .upsert(true)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn reset_media_cache_setting(&self) -> Result<()> {
+        self.settings
+            .delete_one(doc! { "_id": "media_cache_settings" })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get_media_cache(&self, key: &str) -> Result<Option<MediaCacheEntry>> {
+        let Some(d) = self.media_cache.find_one(doc! { "_id": key }).await? else {
+            return Ok(None);
+        };
+        Ok(parse_media_cache_doc(&d))
+    }
+
+    pub async fn upsert_media_cache(&self, entry: &MediaCacheEntry) -> Result<()> {
+        let mut d = doc! {
+            "_id": &entry.key,
+            "source": &entry.source,
+            "is_video": entry.is_video,
+            "source_chat_id": entry.source_chat_id,
+            "source_msg_id": entry.source_msg_id,
+            "doc_id": entry.doc_id,
+            "access_hash": entry.access_hash,
+            "file_size": entry.file_size,
+            "duration_secs": entry.duration_secs,
+            "width": entry.width,
+            "height": entry.height,
+            "title": &entry.title,
+            "performer": &entry.performer,
+            "created_unix": entry.created_unix,
+        };
+        if let Some(ref tu) = entry.thumb_url {
+            d.insert("thumb_url", tu);
+        }
+        self.media_cache
+            .update_one(doc! { "_id": &entry.key }, doc! { "$set": d })
+            .upsert(true)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_media_cache(&self, key: &str) -> Result<()> {
+        self.media_cache.delete_one(doc! { "_id": key }).await?;
+        Ok(())
+    }
+
+    pub async fn clear_all_media_caches(&self) -> Result<(u64, u64)> {
+        let r1 = self.cinema_cache.delete_many(doc! {}).await?;
+        let r2 = self.media_cache.delete_many(doc! {}).await?;
+        Ok((r1.deleted_count, r2.deleted_count))
+    }
+
+    pub async fn media_cache_stats(&self) -> Result<MediaCacheStats> {
+        let mut stats = MediaCacheStats::default();
+        let mut c_cur = self
+            .cinema_cache
+            .find(doc! {})
+            .projection(doc! { "file_size": 1 })
+            .await?;
+        while let Some(d) = c_cur.try_next().await? {
+            stats.cinema_count += 1;
+            stats.cinema_bytes += bson_to_i64(d.get("file_size")).unwrap_or(0).max(0);
+        }
+        let mut m_cur = self
+            .media_cache
+            .find(doc! {})
+            .projection(doc! { "file_size": 1 })
+            .await?;
+        while let Some(d) = m_cur.try_next().await? {
+            stats.media_count += 1;
+            stats.media_bytes += bson_to_i64(d.get("file_size")).unwrap_or(0).max(0);
+        }
+        Ok(stats)
+    }
+}
+
+fn parse_media_cache_doc(d: &Document) -> Option<MediaCacheEntry> {
+    let key = d.get_str("_id").ok()?.to_string();
+    let source_chat_id = bson_to_i64(d.get("source_chat_id")).unwrap_or(0);
+    let source_msg_id = bson_to_i64(d.get("source_msg_id")).unwrap_or(0) as i32;
+    if source_chat_id == 0 || source_msg_id <= 0 {
+        return None;
+    }
+    Some(MediaCacheEntry {
+        key,
+        source: d.get_str("source").unwrap_or("").to_string(),
+        is_video: d.get_bool("is_video").unwrap_or(false),
+        source_chat_id,
+        source_msg_id,
+        doc_id: bson_to_i64(d.get("doc_id")).unwrap_or(0),
+        access_hash: bson_to_i64(d.get("access_hash")).unwrap_or(0),
+        file_size: bson_to_i64(d.get("file_size")).unwrap_or(0),
+        duration_secs: bson_to_i64(d.get("duration_secs")).unwrap_or(0),
+        width: bson_to_i64(d.get("width")).unwrap_or(0) as i32,
+        height: bson_to_i64(d.get("height")).unwrap_or(0) as i32,
+        title: d.get_str("title").unwrap_or("").to_string(),
+        performer: d.get_str("performer").unwrap_or("").to_string(),
+        thumb_url: d.get_str("thumb_url").ok().map(str::to_string),
+        created_unix: bson_to_i64(d.get("created_unix")).unwrap_or(0),
+    })
+}
+
+fn parse_cinema_cache_doc(d: &Document) -> Option<CinemaCacheEntry> {
+    let key = d.get_str("_id").ok()?.to_string();
+    let source_chat_id = bson_to_i64(d.get("source_chat_id")).unwrap_or(0);
+    let source_msg_id = bson_to_i64(d.get("source_msg_id")).unwrap_or(0) as i32;
+    if source_chat_id == 0 || source_msg_id <= 0 {
+        return None;
+    }
+    Some(CinemaCacheEntry {
+        key,
+        media_type: d.get_str("media_type").unwrap_or("").to_string(),
+        item_id: bson_to_i64(d.get("item_id")).unwrap_or(0),
+        season_num: bson_to_i64(d.get("season_num")).unwrap_or(0).max(0) as usize,
+        episode_num: bson_to_i64(d.get("episode_num")).unwrap_or(0).max(0) as usize,
+        resolution: bson_to_i64(d.get("resolution")).unwrap_or(0) as i32,
+        source_chat_id,
+        source_msg_id,
+        doc_id: bson_to_i64(d.get("doc_id")).unwrap_or(0),
+        access_hash: bson_to_i64(d.get("access_hash")).unwrap_or(0),
+        file_size: bson_to_i64(d.get("file_size")).unwrap_or(0),
+        duration_secs: bson_to_i64(d.get("duration_secs")).unwrap_or(0),
+        width: bson_to_i64(d.get("width")).unwrap_or(0) as i32,
+        height: bson_to_i64(d.get("height")).unwrap_or(0) as i32,
+        quality_label: d.get_str("quality_label").unwrap_or("").to_string(),
+        title: d.get_str("title").unwrap_or("").to_string(),
+        created_unix: bson_to_i64(d.get("created_unix")).unwrap_or(0),
+    })
 }
 
 fn parse_helper_doc(d: &Document) -> Option<HelperAccountDoc> {
@@ -842,6 +1413,15 @@ fn parse_group_doc(d: &Document) -> GroupDoc {
         }
     }
 
+    let mut cinema_bookmarks = Vec::new();
+    if let Some(Bson::Array(arr)) = d.get("cinema_bookmarks") {
+        for item in arr {
+            if let Ok(b) = bson::from_bson::<CinemaBookmark>(item.clone()) {
+                cinema_bookmarks.push(b);
+            }
+        }
+    }
+
     GroupDoc {
         id,
         title,
@@ -851,5 +1431,17 @@ fn parse_group_doc(d: &Document) -> GroupDoc {
         player_vices,
         preferred_helper_id,
         voice_stats,
+        cinema_enabled: d.get_bool("cinema_enabled").unwrap_or(true),
+        cinema_access_mode: d
+            .get_str("cinema_access_mode")
+            .map(str::to_string)
+            .unwrap_or_else(|_| default_cinema_access_mode()),
+        cinema_allow_links: false,
+        cinema_auto_next: d.get_bool("cinema_auto_next").unwrap_or(true),
+        cinema_quality_pref: d
+            .get_str("cinema_quality_pref")
+            .map(str::to_string)
+            .unwrap_or_else(|_| default_cinema_quality_pref()),
+        cinema_bookmarks,
     }
 }

@@ -31,4 +31,7 @@ pub enum TgCallsError {
 
     #[error("too many concurrent calls active (limit: {0}) - leave one before joining another")]
     TooManyConcurrentCalls(usize),
+
+    #[error("unplayable media source: {0}")]
+    UnplayableSource(String),
 }

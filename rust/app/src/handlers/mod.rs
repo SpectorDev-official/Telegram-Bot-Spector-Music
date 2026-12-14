@@ -1,3 +1,4 @@
+pub mod cinema;
 pub mod controls;
 pub mod help;
 pub mod owner;
@@ -30,6 +31,9 @@ pub async fn dispatch_message(state: &Arc<AppState>, msg: IncomingMessage) {
     if help::handle_message(state, &msg).await {
         return;
     }
+    if cinema::handle_message(state, &msg).await {
+        return;
+    }
     if search::handle_message(state, &msg).await {
         return;
     }
@@ -40,6 +44,7 @@ pub async fn dispatch_callback(state: &Arc<AppState>, query: CallbackQuery) {
     if !helpers::handle_callback(state, &query).await
         && !owner::handle_callback(state, &query).await
         && !help::handle_callback(state, &query).await
+        && !cinema::handle_callback(state, &query).await
         && !search::handle_callback(state, &query).await
         && !controls::handle_callback(state, &query).await
     {
